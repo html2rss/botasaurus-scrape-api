@@ -124,6 +124,13 @@ class UrlGuard:
 
     @classmethod
     def validate_proxy(cls, proxy_url: str) -> ValidationResult:
+        # The egress proxy chains to plain-HTTP upstreams only.
+        if urlparse(proxy_url).scheme != "http":
+            return ValidationResult(
+                is_allowed=False,
+                status_code=400,
+                error_message="Proxy URL is invalid or blocked: Only http:// proxy URLs are supported",
+            )
         result = cls.validate(proxy_url)
         if not result.is_allowed:
             return ValidationResult(

@@ -61,3 +61,8 @@ class UrlGuardResolveHostTests(unittest.TestCase):
             getattr(decision, "addresses", None),
             (ipaddress.ip_address("93.184.215.14"),),
         )
+
+    def test_validate_proxy_rejects_non_http_scheme(self):
+        res = UrlGuard.validate_proxy("https://proxy.example:8443")
+        self.assertFalse(res.is_allowed)
+        self.assertEqual(res.status_code, 400)

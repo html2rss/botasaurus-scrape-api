@@ -67,9 +67,10 @@ def run_request_tier(
     listener = EgressListener(payload.proxy)
     proxies = {"http": listener.url, "https": listener.url}
 
-    req = Request()
+    req: Request | None = None
     resp: HttpResponse | None = None
     try:
+        req = Request()
         try:
             resp = req.get(
                 target_url,
@@ -186,7 +187,8 @@ def run_request_tier(
         )
     finally:
         listener.close()
-        try:
-            req.close()
-        except Exception:
-            pass
+        if req is not None:
+            try:
+                req.close()
+            except Exception:
+                pass
