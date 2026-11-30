@@ -60,6 +60,11 @@ class _Origin:
         self._sock.close()
 
 
+class _RefusingConnect:
+    async def __call__(self, host: str, port: int) -> Streams:
+        raise ConnectionRefusedError(f"{host}:{port}")
+
+
 class _RecordingConnect:
     def __init__(self, origin_port: int) -> None:
         self.calls: list[tuple[str, int]] = []
@@ -229,6 +234,60 @@ class EgressListenerTests(unittest.TestCase):
         ):
             reply = _exchange(listener, b"CONNECT slow.example:443 HTTP/1.1\r\n\r\n")
         self.assertTrue(reply.startswith(b"HTTP/1.1 502"))
+
+    def test_pinned_answer_is_reused_across_connections(self) -> None:
+        lookups: list[str] = []
+
+        def resolver(host: str, _p: int | None) -> list[str]:
+            lookups.append(host)
+            return [PUBLIC_IP]
+
+        with EgressListener(
+            resolve=partial(UrlGuard.resolve_host, resolver=resolver),
+            connect=_RefusingConnect(),
+        ) as listener:
+            for _ in range(3):
+                _exchange(listener, b"CONNECT pub.example:443 HTTP/1.1\r\n\r\n")
+        self.assertEqual(lookups, ["pub.example"])
+
+    def test_hung_lookups_hold_only_their_own_listener_slots(self) -> None:
+        release = threading.Event()
+
+        def resolver(host: str, _p: int | None) -> list[str]:
+            if host == "hang.example":
+                release.wait(5)
+            return ["10.0.0.9"]
+
+        resolve = partial(UrlGuard.resolve_host, resolver=resolver)
+        connect_hang = b"CONNECT hang.example:443 HTTP/1.1\r\n\r\n"
+        connect_other = b"CONNECT other.example:443 HTTP/1.1\r\n\r\n"
+        with (
+            patch.object(egress_proxy, "RESOLVE_TIMEOUT_SECONDS", 0.2),
+            patch.object(egress_proxy, "DNS_SLOTS_PER_LISTENER", 1),
+            EgressListener(resolve=resolve) as hostile,
+            EgressListener(resolve=resolve) as other,
+        ):
+            try:
+                self.assertTrue(
+                    _exchange(hostile, connect_hang).startswith(b"HTTP/1.1 502")
+                )
+                # The timed-out thread still holds the slot ...
+                self.assertTrue(
+                    _exchange(hostile, connect_other).startswith(b"HTTP/1.1 502")
+                )
+                # ... but another listener's lookups are unaffected.
+                self.assertTrue(
+                    _exchange(other, connect_other).startswith(b"HTTP/1.1 403")
+                )
+            finally:
+                release.set()
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if _exchange(hostile, connect_other).startswith(b"HTTP/1.1 403"):
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("slot was not released after the lookup returned")
 
     def test_silent_client_is_dropped_after_head_timeout(self) -> None:
         with (

@@ -14,6 +14,7 @@ import time
 import weakref
 from collections.abc import Awaitable, Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from types import TracebackType
 from typing import Self
 from urllib.parse import unquote, urlsplit
@@ -29,6 +30,9 @@ type HostResolver = Callable[[str, int], PinnedHost | ValidationResult]
 
 # Module-level so tests can shorten them.
 RESOLVE_TIMEOUT_SECONDS = 5.0
+# Lookups one listener may hold on the DNS pool, counted until the thread
+# returns (a timed-out getaddrinfo keeps its thread).
+DNS_SLOTS_PER_LISTENER = 4
 HEAD_TIMEOUT_SECONDS = 10.0
 BLOCKED_LEDGER_LIMIT = 1024
 _HEAD_LIMIT = 64 * 1024
@@ -42,9 +46,11 @@ _BAD_GATEWAY = (
 )
 _ESTABLISHED = b"HTTP/1.1 200 Connection Established\r\n\r\n"
 
-# getaddrinfo is blocking; a small dedicated pool keeps slow DNS from
-# starving the loop's default executor or growing without bound.
-_dns_executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="egress-dns")
+# getaddrinfo is blocking and cannot be cancelled; a dedicated pool keeps slow
+# DNS off the loop's default executor. 32 workers hold the slots of 8
+# listeners (default 4 scrape workers plus a warm spare fit), so one hostile
+# page cannot starve another scrape's lookups.
+_dns_executor = ThreadPoolExecutor(max_workers=32, thread_name_prefix="egress-dns")
 _loop_lock = threading.Lock()
 _loop: asyncio.AbstractEventLoop | None = None
 _driver_listeners: weakref.WeakKeyDictionary[object, EgressListener] = (
@@ -130,6 +136,9 @@ class EgressListener:
                 self._upstream_auth = base64.b64encode(raw.encode()).decode("ascii")
         self._blocked: dict[str, str] = {}
         self._blocked_lock = threading.Lock()
+        # Loop-thread only: per-scrape pins (failures are not kept) and slots.
+        self._pins: dict[tuple[str, int], asyncio.Future[PinnedHost]] = {}
+        self._dns_slots = asyncio.Semaphore(DNS_SLOTS_PER_LISTENER)
         self._loop = _shared_loop()
         self._server = asyncio.run_coroutine_threadsafe(
             asyncio.start_server(self._handle, "127.0.0.1", 0, limit=_HEAD_LIMIT),
@@ -219,11 +228,37 @@ class EgressListener:
         raise EgressBlockedError(reason)
 
     async def _pin(self, host: str, port: int) -> PinnedHost:
+        """Resolve once per scrape; concurrent connections share one lookup.
+
+        A pinned answer is reused for the listener's lifetime (one scrape), so
+        a page's many connections cost one lookup per host. Refusals and
+        failures are dropped, so each attempt re-records its blocks.
+        """
+        key = (host.lower().rstrip("."), port)
+        pinned = self._pins.get(key)
+        if pinned is None:
+            pinned = asyncio.ensure_future(
+                asyncio.wait_for(self._lookup(host, port), RESOLVE_TIMEOUT_SECONDS)
+            )
+            self._pins[key] = pinned
+            pinned.add_done_callback(partial(self._forget_failed, key))
+        return await asyncio.shield(pinned)
+
+    def _forget_failed(
+        self, key: tuple[str, int], pinned: asyncio.Future[PinnedHost]
+    ) -> None:
+        if pinned.cancelled() or pinned.exception() is not None:
+            self._pins.pop(key, None)
+
+    async def _lookup(self, host: str, port: int) -> PinnedHost:
         loop = asyncio.get_running_loop()
-        return await asyncio.wait_for(
-            loop.run_in_executor(_dns_executor, self._decide, host, port),
-            RESOLVE_TIMEOUT_SECONDS,
+        await self._dns_slots.acquire()
+        job = _dns_executor.submit(self._decide, host, port)
+        # Free the slot when the thread returns, not when the caller gives up.
+        job.add_done_callback(
+            lambda _: loop.call_soon_threadsafe(self._dns_slots.release)
         )
+        return await asyncio.wrap_future(job)
 
     async def _pinned_connect(self, host: str, port: int) -> Streams:
         pinned = await self._pin(host, port)
