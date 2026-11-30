@@ -4,6 +4,8 @@ Chromium (``--proxy-server``) and the request tier send all traffic through a
 per-driver/per-call loopback listener. The listener resolves each destination
 once via ``UrlGuard.resolve_host``, refuses blocked addresses, and connects to
 the exact IP it checked, so DNS rebinding cannot swap the address afterwards.
+With an upstream proxy, the destination is still checked first, but the
+upstream receives the hostname and resolves it on its own network.
 """
 
 import asyncio
@@ -271,15 +273,17 @@ class EgressListener:
         raise last_error or OSError(f"no address for {host}")
 
     async def _open_destination(self, host: str, port: int) -> tuple[Streams, str]:
-        """Open the next hop; returns streams and the pinned ``ip:port`` authority."""
+        """Open the next hop; returns streams and the authority for the upstream."""
         if self._upstream_host is None:
             streams = await self._pinned_connect(host, port)
             return streams, ""
-        # The upstream receives the checked IP, never the hostname, so it
-        # cannot re-resolve; the upstream hop itself is pinned the same way.
-        pinned = await self._pin(host, port)
+        # The destination must still pass the local check, but the upstream gets
+        # the hostname: it resolves on its own network, which cannot reach ours,
+        # and TLS-inspecting or geo-routing upstreams need the name. The upstream
+        # hop itself is pinned like any destination.
+        await self._pin(host, port)
         streams = await self._pinned_connect(self._upstream_host, self._upstream_port)
-        return streams, _authority(str(pinned.addresses[0]), port)
+        return streams, _authority(host, port)
 
     def _proxy_auth_line(self) -> str:
         if self._upstream_auth is None:
@@ -297,13 +301,13 @@ class EgressListener:
             method, target, version = request_line.split(" ", 2)
             if method.upper() == "CONNECT":
                 host, port = _split_authority(target, 443)
-                (up_reader, up_writer), pinned = await self._open_destination(
+                (up_reader, up_writer), authority = await self._open_destination(
                     host, port
                 )
                 if self._upstream_host is not None:
                     up_writer.write(
                         (
-                            f"CONNECT {pinned} HTTP/1.1\r\nHost: {pinned}\r\n"
+                            f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n"
                             f"{self._proxy_auth_line()}\r\n"
                         ).encode("latin-1")
                     )
@@ -319,7 +323,7 @@ class EgressListener:
                 parsed = urlsplit(target)
                 if parsed.scheme != "http" or not parsed.hostname:
                     raise ValueError(f"unsupported proxy target: {target!r}")
-                (up_reader, up_writer), pinned = await self._open_destination(
+                (up_reader, up_writer), authority = await self._open_destination(
                     parsed.hostname, parsed.port or 80
                 )
                 origin = parsed.path or "/"
@@ -328,9 +332,8 @@ class EgressListener:
                 if self._upstream_host is None:
                     line = f"{method} {origin} {version}\r\n"
                 else:
-                    # Authority rewritten to the checked IP; Host header kept.
                     line = (
-                        f"{method} http://{pinned}{origin} {version}\r\n"
+                        f"{method} http://{authority}{origin} {version}\r\n"
                         f"{self._proxy_auth_line()}"
                     )
                 kept = [

@@ -134,7 +134,7 @@ class EgressListenerTests(unittest.TestCase):
             },
         )
 
-    def test_upstream_proxy_is_pinned_and_authenticated(self) -> None:
+    def test_upstream_gets_checked_hostname_and_auth(self) -> None:
         upstream = _Origin(b"HTTP/1.1 200 Connection established\r\n\r\n")
         connect = _RecordingConnect(upstream.port)
         resolve = partial(
@@ -151,12 +151,10 @@ class EgressListenerTests(unittest.TestCase):
         self.assertIn(
             f"Proxy-Authorization: Basic {token}\r\n".encode(), upstream.received
         )
-        # The upstream gets the checked IP, so it cannot re-resolve the host.
-        self.assertTrue(
-            upstream.received.startswith(f"CONNECT {PUBLIC_IP}:443 ".encode())
-        )
+        # The destination was checked locally; the upstream still gets the name.
+        self.assertTrue(upstream.received.startswith(b"CONNECT example.com:443 "))
 
-    def test_upstream_plain_http_uses_pinned_ip_and_keeps_host(self) -> None:
+    def test_upstream_plain_http_keeps_hostname_authority(self) -> None:
         upstream = _Origin(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
         connect = _RecordingConnect(upstream.port)
         resolve = partial(
@@ -171,7 +169,7 @@ class EgressListenerTests(unittest.TestCase):
             )
         self.assertTrue(reply.endswith(b"ok"))
         self.assertTrue(
-            upstream.received.startswith(f"GET http://{PUBLIC_IP}:80/feed ".encode())
+            upstream.received.startswith(b"GET http://pinned.example:80/feed ")
         )
         self.assertIn(b"Host: pinned.example\r\n", upstream.received)
 
