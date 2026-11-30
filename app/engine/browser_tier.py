@@ -369,7 +369,13 @@ def run_browser_tier(
     driver = session.driver
     assert driver is not None
 
-    configure_driver(driver, payload, target_url, collector=collector)
+    configure_driver(
+        driver,
+        payload,
+        target_url,
+        collector=collector,
+        timezone=payload.timezone or settings.scrape_default_timezone,
+    )
     browser_ready_monotonic = time.monotonic()
     lease.mark(
         TimeoutPhase.WORK,

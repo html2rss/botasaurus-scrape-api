@@ -11,7 +11,7 @@ from pydantic import (
     field_validator,
 )
 
-from app.config import get_settings
+from app.config import IanaTimezone, get_settings
 from app.logging_config import get_logger, log_event
 from app.schemas.enums import ExecutionMode, NavigationMode
 
@@ -132,6 +132,15 @@ class ScrapeRequest(BaseModel):
         default=None,
         description="Browser language passed to the driver.",
         examples=["en-US"],
+    )
+    timezone: IanaTimezone | None = Field(
+        default=None,
+        description=(
+            "IANA timezone the browser reports to pages (Intl, Date, workers), e.g. "
+            "the upstream proxy's exit location. Defaults to SCRAPE_DEFAULT_TIMEZONE, "
+            "else the container's UTC. Browser tier only."
+        ),
+        examples=["Europe/Berlin"],
     )
     headless: bool = Field(
         default=False,

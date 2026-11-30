@@ -198,7 +198,8 @@ Request options (contract):
 - `cookies`: key-value cookies map forwarded to request client or browser session.
 - `window_size`: viewport object `{ "width": 1920, "height": 1080 }` passed to driver.
 - `lang`: browser language passed to driver (for example `en-US`).
-- `headless`: pass headless browser mode to driver. Default `false`.
+- `timezone`: IANA timezone the browser reports to pages (`Intl`, `Date`, workers), for example `Europe/Berlin`. Set it to the upstream proxy's exit location. It defaults to `SCRAPE_DEFAULT_TIMEZONE`, else UTC. Browser tier only; unknown ids return `422`.
+- `headless`: pass headless browser mode to driver. Default `false`. Both modes render WebGL through SwiftShader (`--use-angle=swiftshader`), so pages see the same software renderer either way. The headed virtual display has no GL of its own.
 - `proxy`: upstream `http://` proxy URL (credentials allowed) for the browser and request tiers, chained behind the service's egress guard. Invalid or blocked proxy URLs are rejected by SSRF guardrails.
 
 Success response (`ScrapeSuccess`, HTTP 200):
@@ -366,6 +367,7 @@ Use a **separate Sentry project** from html2rss-web (`BOTASAURUS_SENTRY_DSN` →
 | `SCRAPE_TIMEOUT_SECONDS` | `45` | Handler wall-clock budget in seconds (queue, browser boot, and work). |
 | `SCRAPE_WORK_TIMEOUT_SECONDS` | `30` | Post-boot navigate, selector wait, and scroll budget in seconds. |
 | `SCRAPE_RUNTIME_MIN_FREE_BYTES` | `268435456` (256 MiB) | Prune orphan runtime dirs when free space drops below this threshold. |
+| `SCRAPE_DEFAULT_TIMEZONE` | unset (UTC) | IANA timezone for browser scrapes that send no `timezone`, for example the region of the host's own IP. Invalid ids fail at startup. |
 | `SCRAPE_PREWARM` | `false` | Opt-in single-slot Chromium prewarm. When `true`, fingerprint-matching browser scrapes reuse a spare driver built after the previous scrape. Requires **single uvicorn worker** when enabled; multi-worker deployments do not share spare state and worker restarts delete foreign `spare-*` dirs. Keep off until canary on `--shm-size=1gb` + `init: true` shows stable RSS. |
 | `SCRAPE_PREWARM_IDLE_TTL_SECONDS` | `600` | Close an unused warm spare after this many seconds. `0` disables idle reap — one Chromium remains in RAM until process exit. |
 | `SCRAPE_PREWARM_MIN_REFILL_SECONDS` | `30` | Minimum interval between spare rebuilds. |

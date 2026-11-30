@@ -1,10 +1,12 @@
 """Unit tests for ScrapeRequest and WindowSize Pydantic schema validation."""
 
+import os
 import unittest
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.schemas.enums import ExecutionMode, NavigationMode
 from app.schemas.request import WindowSize
 from tests.support.factories import scrape_request
@@ -27,8 +29,24 @@ class RequestSchemaTests(unittest.TestCase):
         self.assertIsNone(payload.cookies)
         self.assertIsNone(payload.window_size)
         self.assertIsNone(payload.lang)
+        self.assertIsNone(payload.timezone)
         self.assertFalse(payload.headless)
         self.assertIsNone(payload.proxy)
+
+    def test_timezone_accepts_iana_ids_only(self) -> None:
+        self.assertEqual(
+            scrape_request(timezone="Europe/Berlin").timezone, "Europe/Berlin"
+        )
+        for bad in ("Mars/Olympus", "../etc/passwd", "UTC+2"):
+            with self.subTest(bad=bad), self.assertRaises(ValidationError):
+                scrape_request(timezone=bad)
+
+    def test_default_timezone_setting_is_validated(self) -> None:
+        with (
+            patch.dict(os.environ, {"SCRAPE_DEFAULT_TIMEZONE": "Nowhere/Land"}),
+            self.assertRaises(ValidationError),
+        ):
+            Settings()
 
     def test_scroll_parameters(self) -> None:
         req_scroll = scrape_request(scroll=True)
