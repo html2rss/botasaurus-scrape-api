@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 _NAT64_WELL_KNOWN_PREFIX = ipaddress.ip_network("64:ff9b::/96")
+# RFC 6598 shared space (CGNAT); not ``is_private`` but cloud-internal (e.g. 100.100.100.200).
+_SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
 
 type IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 type Resolver = Callable[[str, int | None], Sequence[str]]
@@ -49,6 +51,7 @@ class UrlGuard:
 
         return (
             ip.is_loopback
+            or ip in _SHARED_ADDRESS_SPACE
             or ip.is_private
             or ip.is_link_local
             or ip.is_multicast

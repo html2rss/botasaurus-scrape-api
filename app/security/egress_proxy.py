@@ -12,7 +12,8 @@ import logging
 import threading
 import time
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from types import TracebackType
 from typing import Self
 from urllib.parse import unquote, urlsplit
@@ -26,7 +27,10 @@ type Streams = tuple[asyncio.StreamReader, asyncio.StreamWriter]
 type Connector = Callable[[str, int], Awaitable[Streams]]
 type HostResolver = Callable[[str, int], PinnedHost | ValidationResult]
 
-CHROME_ERROR_PREFIX = "chrome-error://"
+# Module-level so tests can shorten them.
+RESOLVE_TIMEOUT_SECONDS = 5.0
+HEAD_TIMEOUT_SECONDS = 10.0
+BLOCKED_LEDGER_LIMIT = 64
 _HEAD_LIMIT = 64 * 1024
 _PUMP_CHUNK = 64 * 1024
 _HOP_HEADERS = frozenset(
@@ -38,6 +42,9 @@ _BAD_GATEWAY = (
 )
 _ESTABLISHED = b"HTTP/1.1 200 Connection Established\r\n\r\n"
 
+# getaddrinfo is blocking; a small dedicated pool keeps slow DNS from
+# starving the loop's default executor or growing without bound.
+_dns_executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="egress-dns")
 _loop_lock = threading.Lock()
 _loop: asyncio.AbstractEventLoop | None = None
 _driver_listeners: weakref.WeakKeyDictionary[object, EgressListener] = (
@@ -84,6 +91,10 @@ async def _pump(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
             dst.write_eof()
     except OSError:
         dst.close()
+
+
+def _authority(address: str, port: int) -> str:
+    return f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
 
 
 def _split_authority(authority: str, default_port: int) -> tuple[str, int]:
@@ -152,19 +163,17 @@ class EgressListener:
         with self._blocked_lock:
             self._blocked.clear()
 
-    def main_frame_block(self, current_url: str) -> str | None:
-        """Reason when the page's own navigation was refused by the policy.
+    def main_frame_block(self, navigation_hosts: Iterable[str]) -> str | None:
+        """Reason when a host of the page's own navigation chain was refused.
 
-        A refused CONNECT leaves Chromium on its error page; a refused plain
-        HTTP request leaves the blocked URL in the address bar.
+        Only hosts the main frame navigated to (target plus redirect hops)
+        count; refused sub-requests never turn into an SSRF error.
         """
         blocked = self.blocked
-        if not blocked:
-            return None
-        if current_url.startswith(CHROME_ERROR_PREFIX):
-            return next(reversed(blocked.values()))
-        host = (urlsplit(current_url).hostname or "").rstrip(".")
-        return blocked.get(host)
+        for host in navigation_hosts:
+            if (reason := blocked.get(host.lower().rstrip("."))) is not None:
+                return reason
+        return None
 
     def close(self) -> None:
         def _shutdown() -> None:
@@ -192,8 +201,12 @@ class EgressListener:
         if decision.status_code != 403:
             raise OSError(decision.error_message or "Hostname could not be resolved")
         reason = decision.error_message or "Target is blocked"
+        key = host.lower().rstrip(".")
         with self._blocked_lock:
-            self._blocked[host.lower().rstrip(".")] = reason
+            self._blocked.pop(key, None)
+            self._blocked[key] = reason
+            while len(self._blocked) > BLOCKED_LEDGER_LIMIT:
+                del self._blocked[next(iter(self._blocked))]
         log_event(
             logger,
             logging.WARNING,
@@ -204,9 +217,15 @@ class EgressListener:
         )
         raise EgressBlockedError(reason)
 
-    async def _pinned_connect(self, host: str, port: int) -> Streams:
+    async def _pin(self, host: str, port: int) -> PinnedHost:
         loop = asyncio.get_running_loop()
-        pinned = await loop.run_in_executor(None, self._decide, host, port)
+        return await asyncio.wait_for(
+            loop.run_in_executor(_dns_executor, self._decide, host, port),
+            RESOLVE_TIMEOUT_SECONDS,
+        )
+
+    async def _pinned_connect(self, host: str, port: int) -> Streams:
+        pinned = await self._pin(host, port)
         last_error: OSError | None = None
         for address in pinned.addresses:
             try:
@@ -215,13 +234,16 @@ class EgressListener:
                 last_error = exc
         raise last_error or OSError(f"no address for {host}")
 
-    async def _open_destination(self, host: str, port: int) -> Streams:
+    async def _open_destination(self, host: str, port: int) -> tuple[Streams, str]:
+        """Open the next hop; returns streams and the pinned ``ip:port`` authority."""
         if self._upstream_host is None:
-            return await self._pinned_connect(host, port)
-        # The destination is still policy-checked although the upstream
-        # resolves it; the upstream hop itself is pinned like any destination.
-        await asyncio.get_running_loop().run_in_executor(None, self._decide, host, port)
-        return await self._pinned_connect(self._upstream_host, self._upstream_port)
+            streams = await self._pinned_connect(host, port)
+            return streams, ""
+        # The upstream receives the checked IP, never the hostname, so it
+        # cannot re-resolve; the upstream hop itself is pinned the same way.
+        pinned = await self._pin(host, port)
+        streams = await self._pinned_connect(self._upstream_host, self._upstream_port)
+        return streams, _authority(str(pinned.addresses[0]), port)
 
     def _proxy_auth_line(self) -> str:
         if self._upstream_auth is None:
@@ -232,20 +254,26 @@ class EgressListener:
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
         try:
-            head = await reader.readuntil(b"\r\n\r\n")
+            head = await asyncio.wait_for(
+                reader.readuntil(b"\r\n\r\n"), HEAD_TIMEOUT_SECONDS
+            )
             request_line, *header_lines = head.decode("latin-1").split("\r\n")
             method, target, version = request_line.split(" ", 2)
             if method.upper() == "CONNECT":
                 host, port = _split_authority(target, 443)
-                up_reader, up_writer = await self._open_destination(host, port)
+                (up_reader, up_writer), pinned = await self._open_destination(
+                    host, port
+                )
                 if self._upstream_host is not None:
                     up_writer.write(
                         (
-                            f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n"
+                            f"CONNECT {pinned} HTTP/1.1\r\nHost: {pinned}\r\n"
                             f"{self._proxy_auth_line()}\r\n"
                         ).encode("latin-1")
                     )
-                    reply = await up_reader.readuntil(b"\r\n\r\n")
+                    reply = await asyncio.wait_for(
+                        up_reader.readuntil(b"\r\n\r\n"), HEAD_TIMEOUT_SECONDS
+                    )
                     if reply.split(b" ", 2)[1:2] != [b"200"]:
                         up_writer.close()
                         writer.write(_BAD_GATEWAY)
@@ -255,16 +283,20 @@ class EgressListener:
                 parsed = urlsplit(target)
                 if parsed.scheme != "http" or not parsed.hostname:
                     raise ValueError(f"unsupported proxy target: {target!r}")
-                up_reader, up_writer = await self._open_destination(
+                (up_reader, up_writer), pinned = await self._open_destination(
                     parsed.hostname, parsed.port or 80
                 )
+                origin = parsed.path or "/"
+                if parsed.query:
+                    origin = f"{origin}?{parsed.query}"
                 if self._upstream_host is None:
-                    origin = parsed.path or "/"
-                    if parsed.query:
-                        origin = f"{origin}?{parsed.query}"
                     line = f"{method} {origin} {version}\r\n"
                 else:
-                    line = f"{method} {target} {version}\r\n{self._proxy_auth_line()}"
+                    # Authority rewritten to the checked IP; Host header kept.
+                    line = (
+                        f"{method} http://{pinned}{origin} {version}\r\n"
+                        f"{self._proxy_auth_line()}"
+                    )
                 kept = [
                     h
                     for h in header_lines

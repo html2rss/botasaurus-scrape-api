@@ -3,6 +3,7 @@
 import socket
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -11,10 +12,10 @@ from app.config import get_settings
 from app.engine import ScraperEngine
 from app.schemas.enums import ErrorCategory
 from app.schemas.response import ScrapeError, ScrapeSuccess
-from app.security.egress_proxy import CHROME_ERROR_PREFIX
 from tests.support.factories import scrape_request
-from tests.support.fakes import FakeDriver
+from tests.support.fakes import FakeDriver, FakeDriverTab, FakeHttpResponse
 
+CHROME_ERROR_PREFIX = "chrome-error://"
 _HTML = "<html><body><h1>Example Domain</h1></body></html>"
 
 
@@ -36,11 +37,48 @@ class _RedirectToMetadataRequest:
         return None
 
 
+class _PlainHttpRedirectRequest:
+    """tls-client returning the proxy's 403 for a plain-http redirect hop."""
+
+    def get(
+        self, *_args: object, proxies: dict[str, str], **_kwargs: object
+    ) -> FakeHttpResponse:
+        host, port = proxies["http"].removeprefix("http://").split(":")
+        with socket.create_connection((host, int(port)), timeout=5) as sock:
+            sock.sendall(b"GET http://169.254.169.254/ HTTP/1.1\r\n\r\n")
+            status = int(sock.recv(65536).split(b" ", 2)[1])
+        return FakeHttpResponse(
+            text="", status_code=status, headers={}, url="http://169.254.169.254/"
+        )
+
+    def close(self) -> None:
+        return None
+
+
+class _RecordingTab(FakeDriverTab):
+    def __init__(self) -> None:
+        self.handlers: dict[str, Callable[..., None]] = {}
+
+    def add_handler(self, event_type: type[Any], handler: Any, /) -> None:
+        self.handlers[event_type.__name__] = handler
+
+
+def _main_frame_event(url: str) -> object:
+    kind = type("T", (), {"value": "Document"})()
+    request = type("Q", (), {"url": url})()
+    return type(
+        "E",
+        (),
+        {"request_id": "L1", "loader_id": "L1", "request": request, "type_": kind},
+    )()
+
+
 class _ProxyAwareDriver(FakeDriver):
     """Navigates through the --proxy-server the factory configured."""
 
     redirect_to: str | None = None
     subrequest_to: str | None = None
+    fail_main_frame: bool = False
 
     def __init__(self, *args: object, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -51,13 +89,25 @@ class _ProxyAwareDriver(FakeDriver):
         )
         self.page_html = _HTML
         self.current_url = "https://example.com/"
+        self.tab = _RecordingTab()
+        self._tab = self.tab
+
+    def _navigated(self, url: str) -> None:
+        handler = self.tab.handlers.get("RequestWillBeSent")
+        if handler is not None:
+            handler(_main_frame_event(url))
 
     def get(self, *_args: object, **_kwargs: Any) -> None:
+        self._navigated("https://example.com/")
         if (sub := type(self).subrequest_to) is not None:
             _connect_via(self._proxy, sub)  # e.g. <img>; refusal must not fail page
+        if type(self).fail_main_frame:
+            self.current_url = f"{CHROME_ERROR_PREFIX}chromewebdata/"
+            self.page_html = "<html>error page</html>"
         target = type(self).redirect_to
         if target is None:
             return
+        self._navigated(f"https://{target}/")
         reply = _connect_via(self._proxy, target)
         if not reply.startswith(b"HTTP/1.1 200"):
             self.current_url = f"{CHROME_ERROR_PREFIX}chromewebdata/"
@@ -89,6 +139,30 @@ class _BlockThenUnrelatedFailureDriver(_ProxyAwareDriver):
 
 
 class EgressTierTests(unittest.TestCase):
+    def test_request_tier_proxy_403_response_on_redirect_is_ssrf(self) -> None:
+        for mode in ("request", "auto"):
+            with self.subTest(mode=mode):
+                result = _run(
+                    {"execution_mode": mode}, Request=_PlainHttpRedirectRequest
+                )
+                assert isinstance(result, ScrapeError)
+                self.assertEqual(result.error_category, ErrorCategory.VALIDATION)
+                self.assertIn("169.254.169.254", result.error)
+
+    def test_blocked_subrequest_with_unrelated_main_frame_failure_is_not_ssrf(
+        self,
+    ) -> None:
+        _ProxyAwareDriver.subrequest_to = "169.254.169.254:80"
+        _ProxyAwareDriver.fail_main_frame = True
+        self.addCleanup(setattr, _ProxyAwareDriver, "subrequest_to", None)
+        self.addCleanup(setattr, _ProxyAwareDriver, "fail_main_frame", False)
+        result = _run(
+            {"execution_mode": "browser", "navigation_mode": "get", "max_retries": 0}
+        )
+        self.assertNotEqual(
+            getattr(result, "error_category", None), ErrorCategory.VALIDATION
+        )
+
     def test_previous_attempt_block_does_not_classify_later_failure(self) -> None:
         result = _run(
             {"execution_mode": "browser", "navigation_mode": "get", "max_retries": 1},

@@ -41,6 +41,11 @@ class UrlGuardUnitTests(unittest.TestCase):
 
 
 class UrlGuardResolveHostTests(unittest.TestCase):
+    def test_cgnat_shared_address_space_is_blocked(self):
+        self.assertTrue(UrlGuard.is_blocked_ip(ipaddress.ip_address("100.100.100.200")))
+        self.assertTrue(UrlGuard.is_blocked_ip(ipaddress.ip_address("100.64.0.1")))
+        self.assertFalse(UrlGuard.is_blocked_ip(ipaddress.ip_address("100.128.0.1")))
+
     def test_ipv4_mapped_ipv6_is_blocked(self):
         self.assertTrue(
             UrlGuard.is_blocked_ip(ipaddress.ip_address("::ffff:169.254.169.254"))

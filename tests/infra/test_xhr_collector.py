@@ -76,6 +76,37 @@ class XhrCollectorTests(unittest.TestCase):
         self.collector.reset()
         self.assertIsNone(self.collector.document)
 
+    def test_records_main_frame_navigation_hosts_including_redirects(self) -> None:
+        tab = FakeTab()
+        self.collector.install(tab)
+        handler = tab.request_handler
+        assert handler is not None
+        document_type = type("T", (), {"value": "Document"})()
+        image_type = type("T", (), {"value": "Image"})()
+
+        def event(rid: str, loader: str, url: str, kind: object) -> object:
+            request = type("Q", (), {"url": url})()
+            return type(
+                "E",
+                (),
+                {
+                    "request_id": rid,
+                    "loader_id": loader,
+                    "request": request,
+                    "type_": kind,
+                },
+            )()
+
+        handler(event("L1", "L1", "https://public.example/", document_type))
+        handler(event("L1", "L1", "http://169.254.169.254/x", document_type))
+        handler(event("R7", "L1", "https://10.0.0.1/pixel.gif", image_type))
+        handler(event("F2", "F9", "https://iframe.example/", document_type))
+        self.assertEqual(
+            self.collector.main_frame_hosts, ("public.example", "169.254.169.254")
+        )
+        self.collector.reset()
+        self.assertEqual(self.collector.main_frame_hosts, ())
+
     def test_install_enables_network_and_registers_handlers(self) -> None:
         tab = FakeTab()
         self.collector.install(tab)

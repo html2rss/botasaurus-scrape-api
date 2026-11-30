@@ -4,11 +4,14 @@ import asyncio
 import base64
 import socket
 import threading
+import time
 import unittest
 from collections.abc import Iterator, Sequence
 from functools import partial
+from unittest.mock import patch
 
-from app.security.egress_proxy import CHROME_ERROR_PREFIX, EgressListener, Streams
+from app.security import egress_proxy
+from app.security.egress_proxy import EgressListener, Streams
 from app.security.url_guard import PinnedHost, UrlGuard
 
 PUBLIC_IP = "93.184.215.14"
@@ -143,7 +146,29 @@ class EgressListenerTests(unittest.TestCase):
         self.assertIn(
             f"Proxy-Authorization: Basic {token}\r\n".encode(), upstream.received
         )
-        self.assertTrue(upstream.received.startswith(b"CONNECT example.com:443 "))
+        # The upstream gets the checked IP, so it cannot re-resolve the host.
+        self.assertTrue(
+            upstream.received.startswith(f"CONNECT {PUBLIC_IP}:443 ".encode())
+        )
+
+    def test_upstream_plain_http_uses_pinned_ip_and_keeps_host(self) -> None:
+        upstream = _Origin(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        connect = _RecordingConnect(upstream.port)
+        resolve = partial(
+            UrlGuard.resolve_host, resolver=_resolver([PUBLIC_IP], ["8.8.4.4"])
+        )
+        with EgressListener(
+            "http://proxy.example:8080", resolve=resolve, connect=connect
+        ) as listener:
+            reply = _exchange(
+                listener,
+                b"GET http://pinned.example/feed HTTP/1.1\r\nHost: pinned.example\r\n\r\n",
+            )
+        self.assertTrue(reply.endswith(b"ok"))
+        self.assertTrue(
+            upstream.received.startswith(f"GET http://{PUBLIC_IP}:80/feed ".encode())
+        )
+        self.assertIn(b"Host: pinned.example\r\n", upstream.received)
 
     def test_upstream_mode_still_refuses_private_destination(self) -> None:
         connect = _RecordingConnect(origin_port=9)
@@ -152,13 +177,64 @@ class EgressListenerTests(unittest.TestCase):
         self.assertTrue(reply.startswith(b"HTTP/1.1 403"))
         self.assertEqual(connect.calls, [])
 
-    def test_main_frame_block_maps_error_page_and_blocked_host(self) -> None:
+    def test_main_frame_block_only_matches_navigation_hosts(self) -> None:
         with EgressListener() as listener:
-            self.assertIsNone(listener.main_frame_block(f"{CHROME_ERROR_PREFIX}x/"))
+            _exchange(listener, b"CONNECT 10.0.0.1:443 HTTP/1.1\r\n\r\n")
+            self.assertIsNone(listener.main_frame_block(["example.com"]))
             _exchange(listener, b"CONNECT 127.0.0.1:443 HTTP/1.1\r\n\r\n")
-        self.assertIsNotNone(listener.main_frame_block(f"{CHROME_ERROR_PREFIX}x/"))
-        self.assertIsNotNone(listener.main_frame_block("https://127.0.0.1/admin"))
-        self.assertIsNone(listener.main_frame_block("https://example.com/"))
+        reason = listener.main_frame_block(["example.com", "127.0.0.1"])
+        self.assertIsNotNone(reason)
+        assert reason is not None
+        self.assertIn("127.0.0.1", reason)
+
+    def test_blocked_ledger_keeps_only_the_latest_entries(self) -> None:
+        with EgressListener() as listener:
+            for octet in range(1, 71):
+                _exchange(
+                    listener, f"CONNECT 10.0.0.{octet}:443 HTTP/1.1\r\n\r\n".encode()
+                )
+        blocked = listener.blocked
+        self.assertEqual(len(blocked), egress_proxy.BLOCKED_LEDGER_LIMIT)
+        self.assertIn("10.0.0.70", blocked)
+        self.assertNotIn("10.0.0.1", blocked)
+
+    def test_resolution_runs_on_bounded_dns_executor(self) -> None:
+        seen: list[str] = []
+
+        def resolver(_h: str, _p: int | None) -> list[str]:
+            seen.append(threading.current_thread().name)
+            return ["10.0.0.9"]
+
+        with EgressListener(
+            resolve=partial(UrlGuard.resolve_host, resolver=resolver)
+        ) as listener:
+            _exchange(listener, b"CONNECT slow.example:443 HTTP/1.1\r\n\r\n")
+        self.assertTrue(seen and seen[0].startswith("egress-dns"))
+
+    def test_slow_resolution_times_out_as_bad_gateway(self) -> None:
+        def resolver(_h: str, _p: int | None) -> list[str]:
+            time.sleep(0.5)
+            return [PUBLIC_IP]
+
+        with (
+            patch.object(egress_proxy, "RESOLVE_TIMEOUT_SECONDS", 0.1),
+            EgressListener(
+                resolve=partial(UrlGuard.resolve_host, resolver=resolver)
+            ) as listener,
+        ):
+            reply = _exchange(listener, b"CONNECT slow.example:443 HTTP/1.1\r\n\r\n")
+        self.assertTrue(reply.startswith(b"HTTP/1.1 502"))
+
+    def test_silent_client_is_dropped_after_head_timeout(self) -> None:
+        with (
+            patch.object(egress_proxy, "HEAD_TIMEOUT_SECONDS", 0.1),
+            EgressListener() as listener,
+            socket.create_connection(("127.0.0.1", listener.port), timeout=5) as sock,
+        ):
+            started = time.monotonic()
+            reply = sock.recv(65536)
+        self.assertTrue(reply.startswith(b"HTTP/1.1 502"))
+        self.assertLess(time.monotonic() - started, 3)
 
     def test_chrome_arguments_force_loopback_through_proxy(self) -> None:
         with EgressListener() as listener:

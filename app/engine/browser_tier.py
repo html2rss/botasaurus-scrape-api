@@ -100,19 +100,15 @@ def settle_page_state(
 
 
 def _egress_block(
-    driver: DriverProtocol,
     listener: EgressListener | None,
+    collector: XhrCollector,
     target_url: str,
     request_id: str,
 ) -> ScrapeError | None:
-    """Map a main-frame navigation refused by the egress guard to the SSRF error."""
+    """Map a refused hop of the main-frame navigation chain to the SSRF error."""
     if listener is None:
         return None
-    try:
-        current_url = driver.current_url or ""
-    except Exception:
-        current_url = ""
-    reason = listener.main_frame_block(current_url)
+    reason = listener.main_frame_block(collector.main_frame_hosts)
     if reason is None:
         return None
     return validation_error(target_url, reason, request_id=request_id)
@@ -408,7 +404,7 @@ def run_browser_tier(
         try:
             navigate(driver, target_url, strategy, step_budget)
             if (
-                blocked := _egress_block(driver, listener, target_url, request_id)
+                blocked := _egress_block(listener, collector, target_url, request_id)
             ) is not None:
                 return blocked
             mid_wait = wait_for_readiness(
@@ -472,7 +468,7 @@ def run_browser_tier(
                 error=str(exc),
             )
             if (
-                blocked := _egress_block(driver, listener, target_url, request_id)
+                blocked := _egress_block(listener, collector, target_url, request_id)
             ) is not None:
                 return blocked
             assessment = _inspect_assessment(driver, collector)

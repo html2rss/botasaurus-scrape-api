@@ -318,7 +318,7 @@ Blocked targets include:
 
 - `localhost` and `*.localhost`
 - loopback addresses
-- private network ranges
+- private network ranges, including CGNAT shared space `100.64.0.0/10`
 - link-local addresses
 - multicast, reserved, and unspecified addresses
 
@@ -329,8 +329,8 @@ Exception:
 The same policy also runs inside the browser and the request tier, not only on the input URL. Each Chromium driver (warm spares included) and each request-tier call sends all traffic through its own loopback egress proxy. That covers navigations, redirects, sub-resources, XHR/fetch, iframes and websockets. The proxy resolves each destination once, refuses blocked addresses, and connects to the exact IP it checked, so DNS rebinding cannot switch a host to a private address after the check. Chromium runs with `--proxy-bypass-list=<-loopback>`, `--disable-quic` and WebRTC limited to proxied UDP, so no traffic skips the proxy.
 
 - A refused sub-request is dropped and logged as `egress_blocked` (`dest_host`, `dest_port`, `reason`). The page still succeeds.
-- A refused main-frame navigation or redirect returns `403` with `error_category: validation`, the same as the pre-check. Blocks count per navigation attempt, so a sub-request refused on an earlier retry cannot turn a later failure into a 403.
-- A request `proxy` becomes the egress proxy's upstream. The proxy host is resolved and pinned the same way, and its credentials are sent as `Proxy-Authorization`. Destinations are still checked locally first, so a host the service cannot resolve fails even if the upstream could resolve it. Only `http://` upstream proxies are supported.
+- A refused main-frame navigation or redirect returns `403` with `error_category: validation`, the same as the pre-check. Only hosts in the page's own navigation chain count. In the browser that is the target plus its redirect hops, taken from CDP. The request tier only follows the redirect chain, so any refusal there counts. Blocks count per navigation attempt, so a sub-request refused on an earlier retry cannot turn a later failure into a 403.
+- A request `proxy` becomes the egress proxy's upstream. The proxy host is resolved and pinned the same way, and its credentials are sent as `Proxy-Authorization`. The upstream receives the checked IP (`CONNECT ip:port`, or an `ip:port` authority with the original `Host` header), so it cannot resolve the name again. Destinations are still checked locally first, so a host the service cannot resolve fails even if the upstream could resolve it. Only `http://` upstream proxies are supported.
 
 Host-level egress filtering of the container network is out of scope.
 

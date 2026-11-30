@@ -346,7 +346,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from app.engine.driver_protocol import close_driver
+from app.engine.driver_protocol import close_driver, resolve_cdp_tab
+from app.infra.xhr_collector import XhrCollector
 from app.engine.warm_pool import DriverFingerprint, create_driver_from_fingerprint
 from app.security.egress_proxy import driver_listener
 
@@ -369,9 +370,14 @@ try:
         time.sleep(0.2)
     assert {"169.254.169.254", "10.0.0.1"} <= set(listener.blocked), listener.blocked
     assert "probe" in (driver.page_html or ""), "page with blocked sub-requests did not render"
+    collector = XhrCollector("http://127.0.0.1:4010/health")
+    tab = resolve_cdp_tab(driver)
+    assert tab is not None, "no CDP tab"
+    collector.install(tab)
     driver.get("http://127.0.0.1:4010/health", timeout=20)
     assert "botasaurus_version" not in (driver.page_html or ""), "Chromium reached the API on loopback"
-    assert listener.main_frame_block(driver.current_url or ""), driver.current_url
+    assert "127.0.0.1" in collector.main_frame_hosts, collector.main_frame_hosts
+    assert listener.main_frame_block(collector.main_frame_hosts), listener.blocked
     print("EGRESS_PROBE_OK")
 finally:
     close_driver(driver)

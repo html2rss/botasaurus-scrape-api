@@ -257,6 +257,7 @@ class FakeTab:
         self.network_enabled = False
         self.response_handler: Callable[..., None] | None = None
         self.finished_handler: Callable[..., None] | None = None
+        self.request_handler: Callable[..., None] | None = None
 
     def send(self, cdp_obj: Any) -> Any:
         cmd = next(cdp_obj)
@@ -282,6 +283,9 @@ class FakeTab:
         self.response_handler = handler
 
     def add_handler(
-        self, _event_type: type[object], handler: Callable[..., None]
+        self, event_type: type[object], handler: Callable[..., None]
     ) -> None:
-        self.finished_handler = handler
+        if event_type.__name__ == "RequestWillBeSent":
+            self.request_handler = handler
+        else:
+            self.finished_handler = handler
