@@ -7,8 +7,19 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 _NAT64_WELL_KNOWN_PREFIX = ipaddress.ip_network("64:ff9b::/96")
-# RFC 6598 shared space (CGNAT); not ``is_private`` but cloud-internal (e.g. 100.100.100.200).
-_SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
+# Not globally routable, yet missed by the stdlib ``is_*`` flags.
+_EXTRA_BLOCKED_NETWORKS = (
+    # RFC 6598 shared space (CGNAT); cloud-internal (e.g. 100.100.100.200).
+    ipaddress.ip_network("100.64.0.0/10"),
+    # Deprecated 6to4 relay anycast (RFC 7526).
+    ipaddress.ip_network("192.88.99.0/24"),
+    # ORCHIDv2 (RFC 7343), non-routable identifiers.
+    ipaddress.ip_network("2001:20::/28"),
+    # Deprecated IPv6 site-local (RFC 3879).
+    ipaddress.ip_network("fec0::/10"),
+)
+# Local and cloud-metadata names, refused before resolution.
+_BLOCKED_HOSTNAMES = frozenset({"localhost", "metadata.google.internal"})
 
 type IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 type Resolver = Callable[[str, int | None], Sequence[str]]
@@ -51,7 +62,7 @@ class UrlGuard:
 
         return (
             ip.is_loopback
-            or ip in _SHARED_ADDRESS_SPACE
+            or any(ip in network for network in _EXTRA_BLOCKED_NETWORKS)
             or ip.is_private
             or ip.is_link_local
             or ip.is_multicast
@@ -88,7 +99,9 @@ class UrlGuard:
     ) -> PinnedHost | ValidationResult:
         """Resolve ``host`` once and allow it only if every address is public."""
         normalized_host = host.strip().strip("[]").lower().rstrip(".")
-        if normalized_host == "localhost" or normalized_host.endswith(".localhost"):
+        if normalized_host in _BLOCKED_HOSTNAMES or normalized_host.endswith(
+            ".localhost"
+        ):
             return ValidationResult(
                 is_allowed=False,
                 status_code=403,
