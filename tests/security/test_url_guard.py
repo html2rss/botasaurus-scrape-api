@@ -38,3 +38,47 @@ class UrlGuardUnitTests(unittest.TestCase):
     def test_is_blocked_ip_still_blocks_loopback(self):
         loopback = ipaddress.ip_address("127.0.0.1")
         self.assertTrue(UrlGuard.is_blocked_ip(loopback))
+
+
+class UrlGuardResolveHostTests(unittest.TestCase):
+    def test_cgnat_shared_address_space_is_blocked(self):
+        self.assertTrue(UrlGuard.is_blocked_ip(ipaddress.ip_address("100.100.100.200")))
+        self.assertTrue(UrlGuard.is_blocked_ip(ipaddress.ip_address("100.64.0.1")))
+        self.assertFalse(UrlGuard.is_blocked_ip(ipaddress.ip_address("100.128.0.1")))
+
+    def test_non_routable_ranges_missed_by_stdlib_are_blocked(self):
+        for text in ("192.88.99.1", "2001:20::1", "fec0::1"):
+            with self.subTest(ip=text):
+                self.assertTrue(UrlGuard.is_blocked_ip(ipaddress.ip_address(text)))
+
+    def test_cloud_metadata_hostname_is_blocked_before_resolution(self):
+        decision = UrlGuard.resolve_host(
+            "Metadata.Google.Internal.", 80, resolver=lambda _h, _p: ["93.184.215.14"]
+        )
+        self.assertEqual(getattr(decision, "status_code", None), 403)
+
+    def test_ipv4_mapped_ipv6_is_blocked(self):
+        self.assertTrue(
+            UrlGuard.is_blocked_ip(ipaddress.ip_address("::ffff:169.254.169.254"))
+        )
+
+    def test_any_blocked_address_blocks_the_host(self):
+        decision = UrlGuard.resolve_host(
+            "mixed.example", 443, resolver=lambda _h, _p: ["93.184.215.14", "10.0.0.5"]
+        )
+        self.assertFalse(getattr(decision, "is_allowed", True))
+        self.assertEqual(getattr(decision, "status_code", None), 403)
+
+    def test_public_host_is_pinned_to_resolved_addresses(self):
+        decision = UrlGuard.resolve_host(
+            "pub.example", 80, resolver=lambda _h, _p: ["93.184.215.14"]
+        )
+        self.assertEqual(
+            getattr(decision, "addresses", None),
+            (ipaddress.ip_address("93.184.215.14"),),
+        )
+
+    def test_validate_proxy_rejects_non_http_scheme(self):
+        res = UrlGuard.validate_proxy("https://proxy.example:8443")
+        self.assertFalse(res.is_allowed)
+        self.assertEqual(res.status_code, 400)

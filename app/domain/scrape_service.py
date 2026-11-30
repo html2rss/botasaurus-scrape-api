@@ -101,6 +101,17 @@ def _emit_scrape_finished(
     )
 
 
+def _engine_status(result: ScrapeSuccess | ScrapeError) -> int:
+    """HTTP status for an engine result.
+
+    The engine's only ``validation`` error is the egress guard refusing the
+    page's own navigation, which is the same SSRF contract as the pre-check.
+    """
+    if isinstance(result, ScrapeSuccess):
+        return 200
+    return 403 if result.error_category == ErrorCategory.VALIDATION else 502
+
+
 def _finish_outcome(
     *,
     payload: ScrapeRequest,
@@ -287,7 +298,7 @@ class ScrapeService:
             payload=payload,
             host=host,
             body=result,
-            status_code=200 if isinstance(result, ScrapeSuccess) else 502,
+            status_code=_engine_status(result),
             lease=lease,
             started_monotonic=started_monotonic,
         )

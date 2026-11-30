@@ -415,9 +415,8 @@ class ScraperEngineUnitTests(unittest.TestCase):
         self.assertEqual(CaptureDriver.last_init_kwargs["window_size"], [1920, 1080])
         self.assertEqual(CaptureDriver.last_init_kwargs["lang"], "en-US")
         self.assertTrue(CaptureDriver.last_init_kwargs["headless"])
-        self.assertEqual(
-            CaptureDriver.last_init_kwargs["proxy"], "http://proxy.example:8080"
-        )
+        # The user proxy is the egress listener's upstream, never Chromium's.
+        self.assertNotIn("proxy", CaptureDriver.last_init_kwargs)
 
     def test_request_tier_blocked_status_escalates_to_browser(self):
         from tests.support.fakes import ArticleDriver, FakeHttpResponse, FakeRequest

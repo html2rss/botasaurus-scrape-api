@@ -17,12 +17,25 @@ from app.infra.detector import ChallengeDetector, describe_challenge
 from app.logging_config import get_logger, log_event
 from app.schemas.enums import ErrorCategory, ExecutionMode, ExecutionTier, TimeoutPhase
 from app.schemas.request import ScrapeRequest
-from app.schemas.response import ScrapeError, ScrapeSuccess
+from app.schemas.response import ScrapeError, ScrapeSuccess, validation_error
+from app.security.egress_proxy import EgressListener
 
 logger = get_logger()
 
 if TYPE_CHECKING:
     from botasaurus.request import HttpResponse
+
+
+def _redirect_chain_block(
+    listener: EgressListener, target_url: str, request_id: str
+) -> ScrapeError | None:
+    """The request tier fetches only the redirect chain, so any block is SSRF."""
+    blocked = listener.blocked
+    if not blocked:
+        return None
+    return validation_error(
+        target_url, next(reversed(blocked.values())), request_id=request_id
+    )
 
 
 def run_request_tier(
@@ -61,21 +74,37 @@ def run_request_tier(
     )
 
     req_headers = dict(payload.headers) if payload.headers else {}
-    proxies = {"http": payload.proxy, "https": payload.proxy} if payload.proxy else None
+    # Every hop (redirects included) goes through a per-call egress listener
+    # that pins DNS and refuses blocked addresses; payload.proxy is its upstream.
+    listener = EgressListener(payload.proxy)
+    proxies = {"http": listener.url, "https": listener.url}
 
-    req = Request()
+    req: Request | None = None
     resp: HttpResponse | None = None
     try:
-        resp = req.get(
-            target_url,
-            headers=req_headers if req_headers else None,
-            cookies=payload.cookies,
-            user_agent=payload.effective_user_agent,
-            proxies=proxies,
-            timeout=remaining_budget,
-            browser="chrome",
-            allow_redirects=True,
-        )
+        req = Request()
+        try:
+            resp = req.get(
+                target_url,
+                headers=req_headers if req_headers else None,
+                cookies=payload.cookies,
+                user_agent=payload.effective_user_agent,
+                proxies=proxies,
+                timeout=remaining_budget,
+                browser="chrome",
+                allow_redirects=True,
+            )
+        except Exception:
+            if (
+                blocked := _redirect_chain_block(listener, target_url, request_id)
+            ) is not None:
+                return blocked
+            raise
+        # A refused plain-http hop comes back as the proxy's own 403 response.
+        if (
+            blocked := _redirect_chain_block(listener, target_url, request_id)
+        ) is not None:
+            return blocked
 
         html = resp.text or ""
         status_code = int(resp.status_code) if resp.status_code is not None else 200
@@ -172,7 +201,9 @@ def run_request_tier(
             cookies=jar_cookies(resp.cookies, target_url, final_url),
         )
     finally:
-        try:
-            req.close()
-        except Exception:
-            pass
+        listener.close()
+        if req is not None:
+            try:
+                req.close()
+            except Exception:
+                pass

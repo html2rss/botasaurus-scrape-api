@@ -199,7 +199,7 @@ Request options (contract):
 - `window_size`: viewport object `{ "width": 1920, "height": 1080 }` passed to driver.
 - `lang`: browser language passed to driver (for example `en-US`).
 - `headless`: pass headless browser mode to driver. Default `false`.
-- `proxy`: proxy URL passed to driver. Invalid or blocked proxy URLs are rejected by SSRF guardrails.
+- `proxy`: upstream `http://` proxy URL (credentials allowed) for the browser and request tiers, chained behind the service's egress guard. Invalid or blocked proxy URLs are rejected by SSRF guardrails.
 
 Success response (`ScrapeSuccess`, HTTP 200):
 
@@ -318,13 +318,23 @@ Blocked targets include:
 
 - `localhost` and `*.localhost`
 - loopback addresses
-- private network ranges
+- private network ranges, including CGNAT shared space `100.64.0.0/10`
 - link-local addresses
 - multicast, reserved, and unspecified addresses
 
 Exception:
 
-- IPv6 NAT64 well-known prefix `64:ff9b::/96` is allowed.
+- IPv6 NAT64 well-known prefix `64:ff9b::/96` is allowed when the embedded IPv4 address is public. IPv4-mapped IPv6 (`::ffff:a.b.c.d`) is judged by its IPv4 address.
+
+The same policy also runs inside the browser and the request tier, not only on the input URL. Each Chromium driver (warm spares included) and each request-tier call sends all traffic through its own loopback egress proxy. That covers navigations, redirects, sub-resources, XHR/fetch, iframes and websockets. The proxy resolves each destination once, refuses blocked addresses, and connects to the exact IP it checked, so DNS rebinding cannot switch a host to a private address after the check. Chromium runs with `--proxy-bypass-list=<-loopback>` and `--disable-quic`. Each profile is seeded with the WebRTC preference `disable_non_proxied_udp`, because the matching command-line flag is ignored by the bundled Chromium. WebRTC then gathers no candidates, so it can neither send UDP to a page-chosen STUN address nor reveal the host IP. No traffic skips the proxy.
+
+- A refused sub-request is dropped and logged as `egress_blocked` (`dest_host`, `dest_port`, `reason`, plus the scrape's `request_id` and `host`). Each host is logged once per navigation attempt, and repeats are only counted. The page still succeeds.
+- When anything was refused or failed, each egress proxy logs one `egress_summary` as it closes. The fields are `lookups`, `blocked_connections`, `blocked_unrecorded` (hosts beyond the 1024-host ledger), `dns_timeouts`, `dns_failures`, `connect_failures`, `upstream_refused`, `upstream_status` (for example `407` or `402` from a residential gateway), `upstream_configured`, `request_id` and `host`. The level is `WARNING` when the upstream refused a tunnel or DNS timed out, and `INFO` otherwise.
+- A refused main-frame navigation or redirect returns `403` with `error_category: validation`, the same as the pre-check. Only hosts in the page's own navigation chain count. In the browser that is the target plus its redirect hops, taken from CDP. The request tier only follows the redirect chain, so any refusal there counts. Blocks count per navigation attempt, so a sub-request refused on an earlier retry cannot turn a later failure into a 403.
+- A request `proxy` becomes the egress proxy's upstream. The proxy host is resolved and pinned the same way, and its credentials are sent as `Proxy-Authorization`. Each destination is still resolved and checked locally first, so a blocked host is refused and a host the service cannot resolve fails even if the upstream could resolve it. After the check, the upstream receives the hostname (`CONNECT host:port`, or an absolute-form URL with the original authority) and resolves it on its own network. Our private network is not reachable from there. TLS-inspecting upstreams need the name (they also need their CA trusted, which this service does not do), and geo-routed CDNs then pick the edge nearest the exit node. Only `http://` upstream proxies are supported.
+- Each egress proxy resolves a host once per scrape and reuses that checked answer for the page's later connections. It holds at most 4 lookups on the shared DNS pool at once, counted until the lookup thread returns. A page that floods slow DNS names therefore stalls only its own scrape.
+
+Host-level egress filtering of the container network is out of scope.
 
 ## Isolation Guarantee
 

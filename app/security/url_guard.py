@@ -2,10 +2,33 @@
 
 import ipaddress
 import socket
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
 _NAT64_WELL_KNOWN_PREFIX = ipaddress.ip_network("64:ff9b::/96")
+# Not globally routable, yet missed by the stdlib ``is_*`` flags.
+_EXTRA_BLOCKED_NETWORKS = (
+    # RFC 6598 shared space (CGNAT); cloud-internal (e.g. 100.100.100.200).
+    ipaddress.ip_network("100.64.0.0/10"),
+    # Deprecated 6to4 relay anycast (RFC 7526).
+    ipaddress.ip_network("192.88.99.0/24"),
+    # ORCHIDv2 (RFC 7343), non-routable identifiers.
+    ipaddress.ip_network("2001:20::/28"),
+    # Deprecated IPv6 site-local (RFC 3879).
+    ipaddress.ip_network("fec0::/10"),
+)
+# Local and cloud-metadata names, refused before resolution.
+_BLOCKED_HOSTNAMES = frozenset({"localhost", "metadata.google.internal"})
+
+type IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+type Resolver = Callable[[str, int | None], Sequence[str]]
+
+
+def system_resolve(host: str, port: int | None) -> list[str]:
+    """Resolve every address for ``host``; raises ``socket.gaierror``."""
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    return [str(info[4][0]) for info in infos if info[4]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,11 +38,21 @@ class ValidationResult:
     error_message: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class PinnedHost:
+    """Addresses checked for ``host``; callers connect to these, never re-resolve."""
+
+    host: str
+    addresses: tuple[IPAddress, ...]
+
+
 class UrlGuard:
     """Deep module enforcing network security and SSRF prevention guardrails."""
 
     @classmethod
-    def is_blocked_ip(cls, ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    def is_blocked_ip(cls, ip: IPAddress) -> bool:
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            return cls.is_blocked_ip(ip.ipv4_mapped)
         if isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_WELL_KNOWN_PREFIX:
             try:
                 embedded_ipv4 = ipaddress.IPv4Address(ip.packed[-4:])
@@ -29,6 +62,7 @@ class UrlGuard:
 
         return (
             ip.is_loopback
+            or any(ip in network for network in _EXTRA_BLOCKED_NETWORKS)
             or ip.is_private
             or ip.is_link_local
             or ip.is_multicast
@@ -54,8 +88,20 @@ class UrlGuard:
                 error_message="URL must include a hostname",
             )
 
-        normalized_host = host.strip().lower().rstrip(".")
-        if normalized_host == "localhost" or normalized_host.endswith(".localhost"):
+        decision = cls.resolve_host(host, parsed.port)
+        if isinstance(decision, ValidationResult):
+            return decision
+        return ValidationResult(is_allowed=True, status_code=200, error_message=None)
+
+    @classmethod
+    def resolve_host(
+        cls, host: str, port: int | None, resolver: Resolver = system_resolve
+    ) -> PinnedHost | ValidationResult:
+        """Resolve ``host`` once and allow it only if every address is public."""
+        normalized_host = host.strip().strip("[]").lower().rstrip(".")
+        if normalized_host in _BLOCKED_HOSTNAMES or normalized_host.endswith(
+            ".localhost"
+        ):
             return ValidationResult(
                 is_allowed=False,
                 status_code=403,
@@ -63,23 +109,18 @@ class UrlGuard:
             )
 
         try:
-            addr_infos = socket.getaddrinfo(host, parsed.port, type=socket.SOCK_STREAM)
-        except socket.gaierror:
+            ip_texts = resolver(normalized_host, port)
+        except OSError, UnicodeError:
             return ValidationResult(
                 is_allowed=False,
                 status_code=400,
                 error_message="Hostname could not be resolved",
             )
 
-        resolved_ips: set[str] = set()
-        for info in addr_infos:
-            sockaddr = info[4]
-            if sockaddr:
-                resolved_ips.add(str(sockaddr[0]))
-
-        for ip_text in resolved_ips:
+        addresses: list[IPAddress] = []
+        for ip_text in dict.fromkeys(ip_texts):
             try:
-                ip = ipaddress.ip_address(ip_text)
+                ip = ipaddress.ip_address(ip_text.split("%", 1)[0])
             except ValueError:
                 continue
             if cls.is_blocked_ip(ip):
@@ -88,11 +129,24 @@ class UrlGuard:
                     status_code=403,
                     error_message=f"Target resolved to blocked IP address: {ip_text}",
                 )
-
-        return ValidationResult(is_allowed=True, status_code=200, error_message=None)
+            addresses.append(ip)
+        if not addresses:
+            return ValidationResult(
+                is_allowed=False,
+                status_code=400,
+                error_message="Hostname could not be resolved",
+            )
+        return PinnedHost(host=normalized_host, addresses=tuple(addresses))
 
     @classmethod
     def validate_proxy(cls, proxy_url: str) -> ValidationResult:
+        # The egress proxy chains to plain-HTTP upstreams only.
+        if urlparse(proxy_url).scheme != "http":
+            return ValidationResult(
+                is_allowed=False,
+                status_code=400,
+                error_message="Proxy URL is invalid or blocked: Only http:// proxy URLs are supported",
+            )
         result = cls.validate(proxy_url)
         if not result.is_allowed:
             return ValidationResult(

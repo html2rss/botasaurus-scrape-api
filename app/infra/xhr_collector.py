@@ -8,7 +8,9 @@ navigation/scroll completes.
 
 import base64
 import threading
-from typing import cast
+from collections.abc import Generator
+from typing import Any, cast
+from urllib.parse import urlsplit
 
 from app.engine.driver_protocol import CdpTabProtocol
 from app.infra.cdp_types import PendingXhrMeta
@@ -17,6 +19,12 @@ from app.logging_config import get_logger
 from app.schemas.response import XhrResponse
 
 logger = get_logger()
+
+
+def _main_frame_id() -> Generator[dict[str, object], dict[str, Any], str]:
+    """CDP ``Page.getFrameTree`` reduced to the top-level frame id."""
+    result = yield {"method": "Page.getFrameTree"}
+    return str(result["frameTree"]["frame"]["id"])
 
 
 class XhrCollector:
@@ -35,6 +43,8 @@ class XhrCollector:
         self._collected: list[XhrResponse] = []
         self._aggregate_bytes: int = 0
         self._document: DocumentResponse | None = None
+        self._main_frame_hosts: list[str] = []
+        self._main_frame_id: str | None = None
         self._lock = threading.Lock()
 
     def install(self, tab: CdpTabProtocol) -> None:
@@ -45,6 +55,14 @@ class XhrCollector:
         tab.send(enable_network())
         tab.after_response_received(self._on_response)
         tab.add_handler(cdp.network.LoadingFinished, self._on_finished)
+        tab.add_handler(cdp.network.RequestWillBeSent, self._on_request)
+        try:
+            main_frame_id = tab.send(_main_frame_id())
+        except Exception as exc:
+            logger.debug("main_frame_id_unavailable error=%s", exc)
+            main_frame_id = None
+        with self._lock:
+            self._main_frame_id = main_frame_id
 
     def reset(self) -> None:
         """Clear pending/ready/collected state between strategy attempts."""
@@ -54,12 +72,39 @@ class XhrCollector:
             self._collected.clear()
             self._aggregate_bytes = 0
             self._document = None
+            self._main_frame_hosts.clear()
 
     @property
     def document(self) -> DocumentResponse | None:
         """Latest main-frame document response (final hop after redirects)."""
         with self._lock:
             return self._document
+
+    @property
+    def main_frame_hosts(self) -> tuple[str, ...]:
+        """Hosts the main frame navigated to: target plus every redirect hop."""
+        with self._lock:
+            return tuple(self._main_frame_hosts)
+
+    def _on_request(self, event: object) -> None:
+        # Iframe navigations are Documents with request id == loader id too;
+        # only the top-level frame counts. Redirect hops re-fire per hop.
+        resource_type = getattr(getattr(event, "type_", None), "value", None)
+        frame_id = getattr(event, "frame_id", None)
+        if (
+            resource_type != "Document"
+            or self._main_frame_id is None
+            or frame_id is None
+            or str(frame_id) != self._main_frame_id
+        ):
+            return
+        url = str(getattr(getattr(event, "request", None), "url", "") or "")
+        host = urlsplit(url).hostname
+        if host is None:
+            return
+        with self._lock:
+            if host not in self._main_frame_hosts:
+                self._main_frame_hosts.append(host)
 
     @classmethod
     def _allowlisted_headers(cls, headers: object) -> dict[str, str]:

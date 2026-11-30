@@ -37,7 +37,13 @@ from app.infra.xhr_collector import XhrCollector
 from app.logging_config import get_logger, log_event
 from app.schemas.enums import ErrorCategory, ExecutionTier, NavigationMode, TimeoutPhase
 from app.schemas.request import ScrapeRequest
-from app.schemas.response import ScrapeError, ScrapeSuccess, XhrResponse
+from app.schemas.response import (
+    ScrapeError,
+    ScrapeSuccess,
+    XhrResponse,
+    validation_error,
+)
+from app.security.egress_proxy import EgressListener, driver_listener
 
 logger = get_logger()
 
@@ -91,6 +97,21 @@ def settle_page_state(
     xhr_responses = harvest_xhr(collector, driver)
     html, meta, assessment = _page_state(driver, target_url, collector)
     return html, meta, assessment, xhr_responses
+
+
+def _egress_block(
+    listener: EgressListener | None,
+    collector: XhrCollector,
+    target_url: str,
+    request_id: str,
+) -> ScrapeError | None:
+    """Map a refused hop of the main-frame navigation chain to the SSRF error."""
+    if listener is None:
+        return None
+    reason = listener.main_frame_block(collector.main_frame_hosts)
+    if reason is None:
+        return None
+    return validation_error(target_url, reason, request_id=request_id)
 
 
 def _inspect_assessment(
@@ -355,8 +376,16 @@ def run_browser_tier(
         execution_tier=ExecutionTier.BROWSER_DRIVER,
     )
 
+    listener = driver_listener(driver)
+    if listener is not None:
+        # A warm spare's listener was built outside this request's context.
+        listener.attach_request()
     for attempt_index, strategy in enumerate(strategies, start=1):
         attempts = attempt_index
+        if listener is not None:
+            # Blocks are attributed per attempt: an earlier attempt's refused
+            # sub-request must not turn a later failure into an SSRF error.
+            listener.clear_blocked()
         has_more = attempt_index < len(strategies)
         lease.mark(
             TimeoutPhase.WORK,
@@ -377,6 +406,10 @@ def run_browser_tier(
             )
         try:
             navigate(driver, target_url, strategy, step_budget)
+            if (
+                blocked := _egress_block(listener, collector, target_url, request_id)
+            ) is not None:
+                return blocked
             mid_wait = wait_for_readiness(
                 driver,
                 selector=payload.wait_for_selector,
@@ -437,6 +470,10 @@ def run_browser_tier(
                 attempt=attempt_index,
                 error=str(exc),
             )
+            if (
+                blocked := _egress_block(listener, collector, target_url, request_id)
+            ) is not None:
+                return blocked
             assessment = _inspect_assessment(driver, collector)
             if assessment is None or not assessment.is_clean:
                 return _surface_unclean(

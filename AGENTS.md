@@ -69,6 +69,7 @@ Challenge corpus: `tests/fixtures/challenge/` is the single interstitial fixture
 ## Safety
 
 - SSRF: localhost/domain checks + blocked IP classes (loopback/private/link-local/multicast/reserved/unspecified) in `app/security/`. Do not weaken without explicit request + docs/tests.
+- In-browser egress: `UrlGuard.resolve_host` is the single policy owner. `app/security/egress_proxy.py` applies it to every Chromium and request-tier connection, connecting to the IP it checked (pinned DNS). Drivers come only from `create_driver_from_fingerprint`, which binds the listener; `close_driver` releases it. Never pass `proxy=` to Botasaurus, and never drop `--proxy-bypass-list=<-loopback>`.
 
 ## Performance
 

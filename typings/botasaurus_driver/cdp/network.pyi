@@ -3,6 +3,10 @@ from typing import Any
 
 RequestId = str | int
 
+class RequestWillBeSent:
+    request_id: RequestId
+    loader_id: str
+
 class LoadingFinished:
     request_id: RequestId
 

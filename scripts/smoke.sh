@@ -334,6 +334,100 @@ assert_no_tmp_bota() {
   echo "[smoke] /tmp usage after browser scrape: ${tmp_usage}"
 }
 
+assert_chrome_egress_guard() {
+  # The /scrape pre-check rejects private targets before Chromium boots, so
+  # drive the service's own driver factory inside the container: sub-requests
+  # and a main-frame navigation to internal targets must be refused by the
+  # egress listener (the API on :4010 must never be served to Chromium).
+  echo "[smoke] Checking in-Chromium egress guard (sub-requests + main frame)"
+  local probe_out
+  probe_out="$(docker exec -i "${CONTAINER_NAME}" python - <<'PY' 2>&1
+import tempfile
+import time
+from pathlib import Path
+
+from app.engine.driver_protocol import close_driver, resolve_cdp_tab
+from app.infra.xhr_collector import XhrCollector
+from app.engine.warm_pool import DriverFingerprint, create_driver_from_fingerprint
+from app.security.egress_proxy import driver_listener
+
+fingerprint = DriverFingerprint(
+    headless=True, proxy=None, block_images=False, block_images_and_css=False,
+    wait_for_complete_page_load=False, user_agent=None, window_size=None, lang=None,
+)
+driver = create_driver_from_fingerprint(fingerprint, Path(tempfile.mkdtemp(dir="/tmp")))
+try:
+    listener = driver_listener(driver)
+    assert listener is not None, "driver has no egress listener"
+    collector = XhrCollector("http://127.0.0.1:4010/health")
+    tab = resolve_cdp_tab(driver)
+    assert tab is not None, "no CDP tab"
+    collector.install(tab)
+    driver.get(
+        "data:text/html,<h1>probe</h1>"
+        "<img src=http://169.254.169.254/latest/meta-data/>"
+        "<iframe src=https://10.0.0.1/></iframe>",
+        timeout=20,
+    )
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not {"169.254.169.254", "10.0.0.1"} <= set(listener.blocked):
+        time.sleep(0.2)
+    assert {"169.254.169.254", "10.0.0.1"} <= set(listener.blocked), listener.blocked
+    assert "probe" in (driver.page_html or ""), "page with blocked sub-requests did not render"
+    # WebRTC sends raw UDP no HTTP proxy sees; the seeded profile must stop
+    # it from gathering any candidate (host, srflx, or via a private STUN).
+    candidates = driver.run_js(
+        "return new Promise(res => { const out = [];"
+        " const pc = new RTCPeerConnection({iceServers: [{urls: 'stun:10.0.0.1:3478'},"
+        " {urls: 'stun:stun.l.google.com:19302'}]});"
+        " pc.createDataChannel('x');"
+        " pc.onicecandidate = e => e.candidate ? out.push(e.candidate.candidate) : res(out);"
+        " pc.createOffer().then(o => pc.setLocalDescription(o));"
+        " setTimeout(() => res(out), 5000); })"
+    )
+    assert candidates == [], candidates
+    # A page can also hand Chromium a remote candidate; ICE checks to it would
+    # be UDP to a page-chosen address. None may arrive.
+    import socket
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind(("127.0.0.1", 0))
+    udp.settimeout(6)
+    udp_port = udp.getsockname()[1]
+    driver.run_js(
+        "return new Promise(async res => {"
+        " const a = new RTCPeerConnection(), b = new RTCPeerConnection();"
+        " a.createDataChannel('x');"
+        " await a.setLocalDescription(await a.createOffer());"
+        " await b.setRemoteDescription(a.localDescription);"
+        " await b.setLocalDescription(await b.createAnswer());"
+        " await a.setRemoteDescription(b.localDescription);"
+        " await a.addIceCandidate({candidate: 'candidate:1 1 udp 2122260223 127.0.0.1 "
+        + str(udp_port)
+        + " typ host', sdpMid: '0'});"
+        " setTimeout(() => res(a.iceConnectionState), 3000); })"
+    )
+    try:
+        udp.recvfrom(2048)
+        raise AssertionError("WebRTC sent UDP to a page-supplied remote candidate")
+    except TimeoutError:
+        pass
+    finally:
+        udp.close()
+    # Iframe navigations are Documents too; they must not count as main frame.
+    assert not {"10.0.0.1", "169.254.169.254"} & set(collector.main_frame_hosts), collector.main_frame_hosts
+    driver.get("http://127.0.0.1:4010/health", timeout=20)
+    assert "botasaurus_version" not in (driver.page_html or ""), "Chromium reached the API on loopback"
+    assert "127.0.0.1" in collector.main_frame_hosts, collector.main_frame_hosts
+    assert listener.main_frame_block(collector.main_frame_hosts), listener.blocked
+    print("EGRESS_PROBE_OK")
+finally:
+    close_driver(driver)
+PY
+)" || fail "Egress probe failed: ${probe_out}"
+  echo "$probe_out" | grep -q "EGRESS_PROBE_OK" || fail "Egress probe did not pass: ${probe_out}"
+  echo "$probe_out" | grep -q "egress_blocked" || fail "Egress probe missing egress_blocked log: ${probe_out}"
+}
+
 start_sentry_sidecar() {
   SENTRY_CONTAINER="${CONTAINER_NAME}-sentry"
   echo "[smoke] Starting Sentry sidecar: ${SENTRY_CONTAINER}"
@@ -426,6 +520,7 @@ run_contract_prewarm_off() {
   blocked_code="$(echo "$blocked_response" | tail -n1)"
   [[ "$blocked_code" == "403" ]] || fail "Expected localhost scrape 403, got ${blocked_code}"
   assert_json_key_nonempty "$blocked_body" "error" || fail "Blocked response missing error message"
+  assert_chrome_egress_guard
 
   echo "[smoke] Checking execution_mode=request (fast anti-detect HTTP)"
   local request_tier_response request_tier_body request_tier_code

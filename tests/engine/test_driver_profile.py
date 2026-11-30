@@ -1,5 +1,6 @@
 """Driver construction keeps Chromium's profile inside the request runtime dir."""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,8 +8,10 @@ from unittest.mock import patch
 
 from app.config import get_settings
 from app.engine import ScraperEngine
+from app.engine.driver_protocol import close_driver
 from app.engine.warm_pool import DriverFingerprint, create_driver_from_fingerprint
 from app.schemas.response import ScrapeSuccess
+from app.security.egress_proxy import driver_listener
 from tests.support.factories import scrape_request
 from tests.support.fakes import CaptureDriver
 
@@ -26,7 +29,7 @@ class DriverProfileTests(unittest.TestCase):
             window_size={"width": 1280, "height": 720},
         )
         fingerprint = DriverFingerprint.from_request(payload)
-        profile_dir = Path("/tmp/scrape/req-profile/profile")
+        profile_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
         with patch("botasaurus.browser.Driver", CaptureDriver):
             driver = create_driver_from_fingerprint(fingerprint, profile_dir)
@@ -41,6 +44,32 @@ class DriverProfileTests(unittest.TestCase):
         self.assertEqual(kwargs["lang"], fingerprint.lang)
         self.assertEqual(kwargs["window_size"], [1280, 720])
         self.assertIs(kwargs["remove_default_browser_check_argument"], True)
+
+    def test_driver_routes_all_egress_through_its_listener(self) -> None:
+        payload = scrape_request(
+            execution_mode="browser", proxy="http://proxy.example:8080"
+        )
+        fingerprint = DriverFingerprint.from_request(payload)
+        profile_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+        with patch("botasaurus.browser.Driver", CaptureDriver):
+            driver = create_driver_from_fingerprint(fingerprint, profile_dir)
+        listener = driver_listener(driver)
+        self.assertIsNotNone(listener)
+        assert listener is not None
+        kwargs = CaptureDriver.last_init_kwargs
+        assert kwargs is not None
+        # The user proxy is the listener's upstream, never Chromium's.
+        self.assertNotIn("proxy", kwargs)
+        self.assertEqual(kwargs["arguments"], listener.chrome_arguments)
+        self.assertIn("--proxy-bypass-list=<-loopback>", listener.chrome_arguments)
+        prefs = json.loads((profile_dir / "Default" / "Preferences").read_text())
+        self.assertEqual(
+            prefs["webrtc"]["ip_handling_policy"], "disable_non_proxied_udp"
+        )
+
+        close_driver(driver)
+        self.assertIsNone(driver_listener(driver))
 
     def test_browser_cold_boot_uses_fingerprint_builder(self) -> None:
         payload = scrape_request(

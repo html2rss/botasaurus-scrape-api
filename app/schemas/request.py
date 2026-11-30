@@ -140,7 +140,12 @@ class ScrapeRequest(BaseModel):
     )
     proxy: str | None = Field(
         default=None,
-        description="Proxy URL passed to the driver. Invalid or blocked proxy URLs are rejected by SSRF guardrails.",
+        description=(
+            "Upstream proxy URL (http:// only, credentials allowed). It is the egress "
+            "guard's next hop for both tiers; every destination is still resolved and "
+            "checked locally against the SSRF policy first. Non-http, invalid, or "
+            "blocked proxy URLs are rejected by SSRF guardrails."
+        ),
         examples=["http://user:pass@proxy.example:8080"],
     )
 

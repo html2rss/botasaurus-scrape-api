@@ -252,11 +252,14 @@ class FakeNetworkResponse:
 class FakeTab:
     """Minimal CDP tab stub for XhrCollector unit tests."""
 
+    MAIN_FRAME_ID = "MAIN"
+
     def __init__(self, bodies: dict[str, tuple[str, bool]] | None = None) -> None:
         self.bodies = bodies or {}
         self.network_enabled = False
         self.response_handler: Callable[..., None] | None = None
         self.finished_handler: Callable[..., None] | None = None
+        self.request_handler: Callable[..., None] | None = None
 
     def send(self, cdp_obj: Any) -> Any:
         cmd = next(cdp_obj)
@@ -276,12 +279,21 @@ class FakeTab:
             except StopIteration as exc:
                 return exc.value
             return None
+        if method == "Page.getFrameTree":
+            try:
+                cdp_obj.send({"frameTree": {"frame": {"id": self.MAIN_FRAME_ID}}})
+            except StopIteration as exc:
+                return exc.value
+            return None
         raise AssertionError(f"unexpected CDP method: {method}")
 
     def after_response_received(self, handler: Callable[..., None]) -> None:
         self.response_handler = handler
 
     def add_handler(
-        self, _event_type: type[object], handler: Callable[..., None]
+        self, event_type: type[object], handler: Callable[..., None]
     ) -> None:
-        self.finished_handler = handler
+        if event_type.__name__ == "RequestWillBeSent":
+            self.request_handler = handler
+        else:
+            self.finished_handler = handler

@@ -28,6 +28,7 @@ from app.engine.driver_protocol import (
 )
 from app.infra.cgroup import cgroup_memory_under_pressure, read_cgroup_memory
 from app.logging_config import get_logger, log_event
+from app.security.egress_proxy import EgressListener, bind_driver, seed_profile
 
 if TYPE_CHECKING:
     from app.schemas.request import ScrapeRequest
@@ -49,7 +50,12 @@ Clock = Callable[[], float]
 def create_driver_from_fingerprint(
     fingerprint: DriverFingerprint, spare_dir: Path
 ) -> DriverProtocol:
-    """Build a Botasaurus Driver for a warm spare (lazy vendor import)."""
+    """Build a Botasaurus Driver behind its own egress listener (lazy vendor import).
+
+    The user's proxy becomes the listener's upstream; Botasaurus never sees it,
+    so every Chromium connection passes the SSRF policy with pinned DNS.
+    The profile is seeded first so WebRTC cannot send UDP around the listener.
+    """
     from typing import cast
 
     from botasaurus.browser import Driver
@@ -59,12 +65,13 @@ def create_driver_from_fingerprint(
         if fingerprint.window_size is not None
         else None
     )
-    return cast(
-        DriverProtocol,
-        Driver(
+    seed_profile(spare_dir)
+    listener = EgressListener(fingerprint.proxy)
+    try:
+        driver = Driver(
             headless=fingerprint.headless,
             enable_xvfb_virtual_display=not fingerprint.headless,
-            proxy=fingerprint.proxy,
+            arguments=listener.chrome_arguments,
             profile=str(spare_dir),
             tiny_profile=False,
             block_images=fingerprint.block_images,
@@ -74,8 +81,12 @@ def create_driver_from_fingerprint(
             window_size=window_size,
             lang=fingerprint.lang,
             remove_default_browser_check_argument=True,
-        ),
-    )
+        )
+    except BaseException:
+        listener.close()
+        raise
+    bind_driver(driver, listener)
+    return cast(DriverProtocol, driver)
 
 
 @dataclass(frozen=True, slots=True)
