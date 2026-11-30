@@ -386,6 +386,33 @@ try:
         " setTimeout(() => res(out), 5000); })"
     )
     assert candidates == [], candidates
+    # A page can also hand Chromium a remote candidate; ICE checks to it would
+    # be UDP to a page-chosen address. None may arrive.
+    import socket
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind(("127.0.0.1", 0))
+    udp.settimeout(6)
+    udp_port = udp.getsockname()[1]
+    driver.run_js(
+        "return new Promise(async res => {"
+        " const a = new RTCPeerConnection(), b = new RTCPeerConnection();"
+        " a.createDataChannel('x');"
+        " await a.setLocalDescription(await a.createOffer());"
+        " await b.setRemoteDescription(a.localDescription);"
+        " await b.setLocalDescription(await b.createAnswer());"
+        " await a.setRemoteDescription(b.localDescription);"
+        " await a.addIceCandidate({candidate: 'candidate:1 1 udp 2122260223 127.0.0.1 "
+        + str(udp_port)
+        + " typ host', sdpMid: '0'});"
+        " setTimeout(() => res(a.iceConnectionState), 3000); })"
+    )
+    try:
+        udp.recvfrom(2048)
+        raise AssertionError("WebRTC sent UDP to a page-supplied remote candidate")
+    except TimeoutError:
+        pass
+    finally:
+        udp.close()
     # Iframe navigations are Documents too; they must not count as main frame.
     assert not {"10.0.0.1", "169.254.169.254"} & set(collector.main_frame_hosts), collector.main_frame_hosts
     driver.get("http://127.0.0.1:4010/health", timeout=20)
