@@ -17,6 +17,7 @@ import logging
 import threading
 import time
 import weakref
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -25,7 +26,7 @@ from types import TracebackType
 from typing import Any, Self
 from urllib.parse import unquote, urlsplit
 
-from app.logging_config import get_logger, log_event
+from app.logging_config import get_logger, log_event, request_log_fields
 from app.security.url_guard import PinnedHost, UrlGuard, ValidationResult
 
 logger = get_logger()
@@ -145,6 +146,12 @@ class EgressListener:
         # Loop-thread only: per-scrape pins (failures are not kept) and slots.
         self._pins: dict[tuple[str, int], asyncio.Future[PinnedHost]] = {}
         self._dns_slots = asyncio.Semaphore(DNS_SLOTS_PER_LISTENER)
+        # The listener logs from its loop and DNS threads, which never see the
+        # caller's request context; ``attach_request`` re-captures it.
+        self._log_fields = request_log_fields()
+        self._stats: Counter[str] = Counter()
+        self._upstream_status: str | None = None
+        self._closed = False
         self._loop = _shared_loop()
         self._server = asyncio.run_coroutine_threadsafe(
             asyncio.start_server(self._handle, "127.0.0.1", 0, limit=_HEAD_LIMIT),
@@ -189,6 +196,10 @@ class EgressListener:
                 return reason
         return None
 
+    def attach_request(self) -> None:
+        """Tag later egress events with the current request (warm spares)."""
+        self._log_fields = request_log_fields()
+
     def close(self) -> None:
         def _shutdown() -> None:
             self._server.close()
@@ -196,6 +207,34 @@ class EgressListener:
 
         if not self._loop.is_closed():
             self._loop.call_soon_threadsafe(_shutdown)
+        with self._blocked_lock:
+            if self._closed:
+                return
+            self._closed = True
+            stats = dict(self._stats)
+        self._log_summary(stats)
+
+    def _log_summary(self, stats: dict[str, int]) -> None:
+        """One event per listener (scrape) when anything was refused or failed."""
+        if not any(v for k, v in stats.items() if k != "lookups"):
+            return
+        degraded = stats.get("upstream_refused", 0) or stats.get("dns_timeouts", 0)
+        log_event(
+            logger,
+            logging.WARNING if degraded else logging.INFO,
+            "egress_summary",
+            upstream_configured=self._upstream_host is not None,
+            upstream_status=self._upstream_status,
+            lookups=stats.get("lookups", 0),
+            blocked_connections=stats.get("blocked_connections", 0),
+            blocked_unrecorded=stats.get("blocked_unrecorded", 0),
+            dns_timeouts=stats.get("dns_timeouts", 0),
+            dns_failures=stats.get("dns_failures", 0),
+            connect_failures=stats.get("connect_failures", 0),
+            upstream_refused=stats.get("upstream_refused", 0),
+            request_id=self._log_fields.get("request_id"),
+            host=self._log_fields.get("host"),
+        )
 
     def __enter__(self) -> Self:
         return self
@@ -220,16 +259,25 @@ class EgressListener:
         # refused but not recorded, so a flood can never evict an earlier
         # (typically main-frame) hit.
         with self._blocked_lock:
-            if key in self._blocked or len(self._blocked) < BLOCKED_LEDGER_LIMIT:
-                self._blocked.setdefault(key, reason)
-        log_event(
-            logger,
-            logging.WARNING,
-            "egress_blocked",
-            dest_host=host,
-            dest_port=port,
-            reason=reason,
-        )
+            self._stats["blocked_connections"] += 1
+            first = key not in self._blocked
+            if first and len(self._blocked) >= BLOCKED_LEDGER_LIMIT:
+                self._stats["blocked_unrecorded"] += 1
+                first = False
+            elif first:
+                self._blocked[key] = reason
+        # Logged once per host and attempt; repeats only count in the summary.
+        if first:
+            log_event(
+                logger,
+                logging.WARNING,
+                "egress_blocked",
+                dest_host=host,
+                dest_port=port,
+                reason=reason,
+                request_id=self._log_fields.get("request_id"),
+                host=self._log_fields.get("host"),
+            )
         raise EgressBlockedError(reason)
 
     async def _pin(self, host: str, port: int) -> PinnedHost:
@@ -246,14 +294,28 @@ class EgressListener:
                 asyncio.wait_for(self._lookup(host, port), RESOLVE_TIMEOUT_SECONDS)
             )
             self._pins[key] = pinned
+            self._count("lookups")
             pinned.add_done_callback(partial(self._forget_failed, key))
         return await asyncio.shield(pinned)
 
     def _forget_failed(
         self, key: tuple[str, int], pinned: asyncio.Future[PinnedHost]
     ) -> None:
-        if pinned.cancelled() or pinned.exception() is not None:
+        if pinned.cancelled():
             self._pins.pop(key, None)
+            return
+        error = pinned.exception()
+        if error is None:
+            return
+        self._pins.pop(key, None)
+        if isinstance(error, TimeoutError):
+            self._count("dns_timeouts")
+        elif not isinstance(error, EgressBlockedError):
+            self._count("dns_failures")
+
+    def _count(self, stat: str) -> None:
+        with self._blocked_lock:
+            self._stats[stat] += 1
 
     async def _lookup(self, host: str, port: int) -> PinnedHost:
         loop = asyncio.get_running_loop()
@@ -273,6 +335,7 @@ class EgressListener:
                 return await self._connect(str(address), port)
             except OSError as exc:
                 last_error = exc
+        self._count("connect_failures")
         raise last_error or OSError(f"no address for {host}")
 
     async def _open_destination(self, host: str, port: int) -> tuple[Streams, str]:
@@ -317,7 +380,13 @@ class EgressListener:
                     reply = await asyncio.wait_for(
                         up_reader.readuntil(b"\r\n\r\n"), HEAD_TIMEOUT_SECONDS
                     )
-                    if reply.split(b" ", 2)[1:2] != [b"200"]:
+                    if (status := reply.split(b" ", 2)[1:2]) != [b"200"]:
+                        # e.g. 407 bad credentials or 402 quota: the operator's
+                        # proxy, not the target, refused the tunnel.
+                        self._count("upstream_refused")
+                        self._upstream_status = (
+                            status[0].decode("latin-1") if status else "invalid"
+                        )
                         up_writer.close()
                         writer.write(_BAD_GATEWAY)
                         return

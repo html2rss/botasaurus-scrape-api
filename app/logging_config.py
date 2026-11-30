@@ -26,6 +26,11 @@ def get_logger() -> logging.Logger:
     return logging.getLogger(LOGGER_NAME)
 
 
+def request_log_fields() -> dict[str, str]:
+    """Current request context, for events logged later from another thread."""
+    return dict(_request_context.get())
+
+
 @contextmanager
 def request_log_context(**fields: str) -> Generator[None]:
     """Attach ``fields`` (request_id, host) to every JSON record in this scope.

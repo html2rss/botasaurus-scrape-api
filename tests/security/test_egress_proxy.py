@@ -13,6 +13,7 @@ from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
+from app.logging_config import get_logger, request_log_context
 from app.security import egress_proxy
 from app.security.egress_proxy import EgressListener, Streams
 from app.security.url_guard import PinnedHost, UrlGuard
@@ -307,6 +308,53 @@ class EgressListenerTests(unittest.TestCase):
         self.assertIn(f"--proxy-server={listener.url}", args)
         self.assertIn("--proxy-bypass-list=<-loopback>", args)
         self.assertIn("--disable-quic", args)
+
+    def test_blocked_host_is_logged_once_with_request_context(self) -> None:
+        with (
+            self.assertLogs(get_logger(), "INFO") as logs,
+            request_log_context(request_id="req-1", host="page.example"),
+            EgressListener() as listener,
+        ):
+            for _ in range(3):
+                _exchange(listener, b"CONNECT 10.0.0.1:443 HTTP/1.1\r\n\r\n")
+        events = [
+            (getattr(r, "event_name", None), getattr(r, "event_fields", {}))
+            for r in logs.records
+        ]
+        blocked = [f for name, f in events if name == "egress_blocked"]
+        self.assertEqual(len(blocked), 1)
+        self.assertEqual(blocked[0]["request_id"], "req-1")
+        (summary,) = [f for name, f in events if name == "egress_summary"]
+        self.assertEqual(summary["blocked_connections"], 3)
+        self.assertEqual(summary["request_id"], "req-1")
+
+    def test_upstream_refusal_is_summarised_as_warning(self) -> None:
+        upstream = _Origin(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+        resolve = partial(
+            UrlGuard.resolve_host, resolver=_resolver([PUBLIC_IP], ["8.8.4.4"])
+        )
+        with (
+            self.assertLogs(get_logger(), "WARNING") as logs,
+            EgressListener(
+                "http://proxy.example:8080",
+                resolve=resolve,
+                connect=_RecordingConnect(upstream.port),
+            ) as listener,
+        ):
+            reply = _exchange(listener, b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
+        self.assertTrue(reply.startswith(b"HTTP/1.1 502"))
+        (record,) = [
+            r
+            for r in logs.records
+            if getattr(r, "event_name", None) == "egress_summary"
+        ]
+        fields = getattr(record, "event_fields", {})
+        self.assertEqual(fields["upstream_refused"], 1)
+        self.assertEqual(fields["upstream_status"], "407")
+
+    def test_quiet_listener_logs_no_summary(self) -> None:
+        with self.assertNoLogs(get_logger(), "INFO"):
+            EgressListener().close()
 
     def test_seed_profile_keeps_existing_prefs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

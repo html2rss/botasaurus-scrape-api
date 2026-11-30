@@ -377,6 +377,9 @@ def run_browser_tier(
     )
 
     listener = driver_listener(driver)
+    if listener is not None:
+        # A warm spare's listener was built outside this request's context.
+        listener.attach_request()
     for attempt_index, strategy in enumerate(strategies, start=1):
         attempts = attempt_index
         if listener is not None:
