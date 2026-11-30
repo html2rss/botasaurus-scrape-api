@@ -76,7 +76,29 @@ def _run(payload_kwargs: dict[str, Any], **patches: Any) -> ScrapeSuccess | Scra
             return engine.execute(scrape_request(**payload_kwargs))
 
 
+class _BlockThenUnrelatedFailureDriver(_ProxyAwareDriver):
+    """Attempt 1: blocked sub-request then a crash; attempt 2: plain error page."""
+
+    def get(self, *_args: object, **_kwargs: Any) -> None:
+        self.calls = getattr(self, "calls", 0) + 1
+        if self.calls == 1:
+            _connect_via(self._proxy, "169.254.169.254:80")
+            raise RuntimeError("navigation crashed")
+        self.current_url = f"{CHROME_ERROR_PREFIX}chromewebdata/"
+        self.page_html = "<html>error page</html>"
+
+
 class EgressTierTests(unittest.TestCase):
+    def test_previous_attempt_block_does_not_classify_later_failure(self) -> None:
+        result = _run(
+            {"execution_mode": "browser", "navigation_mode": "get", "max_retries": 1},
+            Driver=_BlockThenUnrelatedFailureDriver,
+        )
+        self.assertEqual(result.diagnostics.attempts, 2)
+        self.assertNotEqual(
+            getattr(result, "error_category", None), ErrorCategory.VALIDATION
+        )
+
     def test_request_tier_redirect_to_private_ip_is_ssrf_not_escalated(self) -> None:
         for mode in ("request", "auto"):
             with self.subTest(mode=mode):

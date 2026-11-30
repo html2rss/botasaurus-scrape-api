@@ -10,7 +10,12 @@ from app.schemas.enums import (
     ExecutionTier,
 )
 from app.schemas.request import ScrapeRequest
-from app.schemas.response import ScrapeDiagnostics, ScrapeSuccess
+from app.schemas.response import (
+    ScrapeDiagnostics,
+    ScrapeError,
+    ScrapeSuccess,
+    validation_error,
+)
 from tests.support.http import ExecuteSideEffect, test_client
 
 
@@ -136,6 +141,31 @@ class SsrfGuardHttpTests(unittest.TestCase):
         body = response.json()
         self.assertEqual(body["error_category"], "validation")
         self.assertEqual(body["diagnostics"]["request_id"], self.REQUEST_ID)
+
+    def test_in_browser_egress_block_returns_403(self):
+        # The engine reports a refused main-frame navigation as the SSRF body.
+        def blocked_execute(
+            payload: ScrapeRequest,
+            deadline_monotonic: float | None = None,
+            *,
+            request_id: str | None = None,
+            lease: WorkLease | None = None,
+        ) -> ScrapeError:
+            del deadline_monotonic, lease
+            return validation_error(
+                str(payload.url),
+                "Target resolved to blocked IP address: 169.254.169.254",
+                request_id=request_id,
+            )
+
+        side_effect: ExecuteSideEffect = blocked_execute
+        with test_client(execute_side_effect=side_effect) as client:
+            response = self._post(client, {"url": "https://example.com"})
+        self.assertEqual(response.status_code, 403)
+        body = response.json()
+        self.assertEqual(body["error_category"], "validation")
+        self.assertIn("169.254.169.254", body["error"])
+        self.assertNotIn("html", body)
 
 
 class SchemaValidationHttpTests(unittest.TestCase):

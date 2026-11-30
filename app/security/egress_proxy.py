@@ -147,6 +147,11 @@ class EgressListener:
         with self._blocked_lock:
             return dict(self._blocked)
 
+    def clear_blocked(self) -> None:
+        """Start a new navigation attempt with an empty ledger."""
+        with self._blocked_lock:
+            self._blocked.clear()
+
     def main_frame_block(self, current_url: str) -> str | None:
         """Reason when the page's own navigation was refused by the policy.
 

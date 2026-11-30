@@ -329,7 +329,7 @@ Exception:
 The same policy also runs inside the browser and the request tier, not only on the input URL. Each Chromium driver (warm spares included) and each request-tier call sends all traffic through its own loopback egress proxy. That covers navigations, redirects, sub-resources, XHR/fetch, iframes and websockets. The proxy resolves each destination once, refuses blocked addresses, and connects to the exact IP it checked, so DNS rebinding cannot switch a host to a private address after the check. Chromium runs with `--proxy-bypass-list=<-loopback>`, `--disable-quic` and WebRTC limited to proxied UDP, so no traffic skips the proxy.
 
 - A refused sub-request is dropped and logged as `egress_blocked` (`dest_host`, `dest_port`, `reason`). The page still succeeds.
-- A refused main-frame navigation or redirect fails the scrape with an SSRF `validation` error.
+- A refused main-frame navigation or redirect returns `403` with `error_category: validation`, the same as the pre-check. Blocks count per navigation attempt, so a sub-request refused on an earlier retry cannot turn a later failure into a 403.
 - A request `proxy` becomes the egress proxy's upstream. The proxy host is resolved and pinned the same way, and its credentials are sent as `Proxy-Authorization`. Destinations are still checked locally first, so a host the service cannot resolve fails even if the upstream could resolve it. Only `http://` upstream proxies are supported.
 
 Host-level egress filtering of the container network is out of scope.

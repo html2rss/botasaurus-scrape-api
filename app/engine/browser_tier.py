@@ -43,7 +43,7 @@ from app.schemas.response import (
     XhrResponse,
     validation_error,
 )
-from app.security.egress_proxy import driver_listener
+from app.security.egress_proxy import EgressListener, driver_listener
 
 logger = get_logger()
 
@@ -100,10 +100,12 @@ def settle_page_state(
 
 
 def _egress_block(
-    driver: DriverProtocol, target_url: str, request_id: str
+    driver: DriverProtocol,
+    listener: EgressListener | None,
+    target_url: str,
+    request_id: str,
 ) -> ScrapeError | None:
     """Map a main-frame navigation refused by the egress guard to the SSRF error."""
-    listener = driver_listener(driver)
     if listener is None:
         return None
     try:
@@ -378,8 +380,13 @@ def run_browser_tier(
         execution_tier=ExecutionTier.BROWSER_DRIVER,
     )
 
+    listener = driver_listener(driver)
     for attempt_index, strategy in enumerate(strategies, start=1):
         attempts = attempt_index
+        if listener is not None:
+            # Blocks are attributed per attempt: an earlier attempt's refused
+            # sub-request must not turn a later failure into an SSRF error.
+            listener.clear_blocked()
         has_more = attempt_index < len(strategies)
         lease.mark(
             TimeoutPhase.WORK,
@@ -400,7 +407,9 @@ def run_browser_tier(
             )
         try:
             navigate(driver, target_url, strategy, step_budget)
-            if (blocked := _egress_block(driver, target_url, request_id)) is not None:
+            if (
+                blocked := _egress_block(driver, listener, target_url, request_id)
+            ) is not None:
                 return blocked
             mid_wait = wait_for_readiness(
                 driver,
@@ -462,7 +471,9 @@ def run_browser_tier(
                 attempt=attempt_index,
                 error=str(exc),
             )
-            if (blocked := _egress_block(driver, target_url, request_id)) is not None:
+            if (
+                blocked := _egress_block(driver, listener, target_url, request_id)
+            ) is not None:
                 return blocked
             assessment = _inspect_assessment(driver, collector)
             if assessment is None or not assessment.is_clean:
