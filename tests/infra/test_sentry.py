@@ -72,7 +72,7 @@ class SentryIntegrationTests(unittest.TestCase):
             self.assertEqual(init_kwargs["environment"], "production")
             self.assertNotIn("traces_sample_rate", init_kwargs)
             self.assertNotIn("profiles_sample_rate", init_kwargs)
-            self.assertFalse(init_kwargs["send_default_pii"])
+            self.assertFalse(init_kwargs["data_collection"]["user_info"])
             self.assertIs(init_kwargs["before_send"], sentry_mod._before_send)
             integration_names = [
                 type(integration).__name__
@@ -105,8 +105,18 @@ class SentryIntegrationTests(unittest.TestCase):
             self.assertEqual(init_kwargs["dsn"], dsn)
             self.assertEqual(init_kwargs["environment"], "staging")
             self.assertEqual(init_kwargs["release"], "v2.0.0+abc1234")
-            self.assertTrue(init_kwargs["send_default_pii"])
+            self.assertTrue(init_kwargs["data_collection"]["user_info"])
             self.assertIs(init_kwargs["before_send"], sentry_mod._before_send)
+
+    def test_setup_sentry_accepts_real_sdk_options(self):
+        """Init against the installed SDK (no mock) so removed options fail loudly."""
+        import sentry_sdk
+
+        with env(SENTRY_DSN="https://key@o123.ingest.sentry.io/456"):
+            try:
+                self.assertTrue(sentry_mod.setup_sentry())
+            finally:
+                sentry_sdk.get_client().close()
 
     def test_before_send_drops_websocket_teardown(self):
         dropped = sentry_mod._before_send(
