@@ -374,6 +374,18 @@ try:
         time.sleep(0.2)
     assert {"169.254.169.254", "10.0.0.1"} <= set(listener.blocked), listener.blocked
     assert "probe" in (driver.page_html or ""), "page with blocked sub-requests did not render"
+    # WebRTC sends raw UDP no HTTP proxy sees; the seeded profile must stop
+    # it from gathering any candidate (host, srflx, or via a private STUN).
+    candidates = driver.run_js(
+        "return new Promise(res => { const out = [];"
+        " const pc = new RTCPeerConnection({iceServers: [{urls: 'stun:10.0.0.1:3478'},"
+        " {urls: 'stun:stun.l.google.com:19302'}]});"
+        " pc.createDataChannel('x');"
+        " pc.onicecandidate = e => e.candidate ? out.push(e.candidate.candidate) : res(out);"
+        " pc.createOffer().then(o => pc.setLocalDescription(o));"
+        " setTimeout(() => res(out), 5000); })"
+    )
+    assert candidates == [], candidates
     # Iframe navigations are Documents too; they must not count as main frame.
     assert not {"10.0.0.1", "169.254.169.254"} & set(collector.main_frame_hosts), collector.main_frame_hosts
     driver.get("http://127.0.0.1:4010/health", timeout=20)

@@ -2,12 +2,15 @@
 
 import asyncio
 import base64
+import json
 import socket
+import tempfile
 import threading
 import time
 import unittest
 from collections.abc import Iterator, Sequence
 from functools import partial
+from pathlib import Path
 from unittest.mock import patch
 
 from app.security import egress_proxy
@@ -304,6 +307,16 @@ class EgressListenerTests(unittest.TestCase):
         self.assertIn(f"--proxy-server={listener.url}", args)
         self.assertIn("--proxy-bypass-list=<-loopback>", args)
         self.assertIn("--disable-quic", args)
+
+    def test_seed_profile_keeps_existing_prefs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            prefs_path = Path(tmp) / "Default" / "Preferences"
+            prefs_path.parent.mkdir()
+            prefs_path.write_text('{"intl": {"accept_languages": "de"}}')
+            egress_proxy.seed_profile(Path(tmp))
+            prefs = json.loads(prefs_path.read_text())
+        self.assertEqual(prefs["intl"], {"accept_languages": "de"})
+        self.assertFalse(prefs["webrtc"]["nonproxied_udp_enabled"])
 
 
 if __name__ == "__main__":

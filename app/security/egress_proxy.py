@@ -4,12 +4,15 @@ Chromium (``--proxy-server``) and the request tier send all traffic through a
 per-driver/per-call loopback listener. The listener resolves each destination
 once via ``UrlGuard.resolve_host``, refuses blocked addresses, and connects to
 the exact IP it checked, so DNS rebinding cannot swap the address afterwards.
+WebRTC, which would send UDP around any HTTP proxy, is limited to proxied
+transports through the profile (``seed_profile``).
 With an upstream proxy, the destination is still checked first, but the
 upstream receives the hostname and resolves it on its own network.
 """
 
 import asyncio
 import base64
+import json
 import logging
 import threading
 import time
@@ -17,8 +20,9 @@ import weakref
 from collections.abc import Awaitable, Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from pathlib import Path
 from types import TracebackType
-from typing import Self
+from typing import Any, Self
 from urllib.parse import unquote, urlsplit
 
 from app.logging_config import get_logger, log_event
@@ -155,12 +159,11 @@ class EgressListener:
     @property
     def chrome_arguments(self) -> list[str]:
         # Chromium bypasses proxies for loopback unless told otherwise; QUIC
-        # and non-proxied WebRTC UDP would also skip the guard.
+        # would also skip the guard. WebRTC UDP is closed by ``seed_profile``.
         return [
             f"--proxy-server={self.url}",
             "--proxy-bypass-list=<-loopback>",
             "--disable-quic",
-            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         ]
 
     @property
@@ -364,6 +367,28 @@ class EgressListener:
             writer.write(_BAD_GATEWAY)
         finally:
             writer.close()
+
+
+def seed_profile(profile_dir: Path) -> None:
+    """Restrict WebRTC to proxied transports before Chromium starts.
+
+    WebRTC sends STUN/TURN over raw UDP to page-chosen addresses, which no
+    HTTP proxy sees. ``--force-webrtc-ip-handling-policy`` is ignored by the
+    bundled Chromium, so the policy is set in the profile's preferences; with
+    no UDP proxy, WebRTC then gathers no candidates at all.
+    """
+    prefs_path = profile_dir / "Default" / "Preferences"
+    prefs_path.parent.mkdir(parents=True, exist_ok=True)
+    prefs: dict[str, Any] = (
+        json.loads(prefs_path.read_text()) if prefs_path.exists() else {}
+    )
+    prefs["webrtc"] = {
+        **prefs.get("webrtc", {}),
+        "ip_handling_policy": "disable_non_proxied_udp",
+        "multiple_routes_enabled": False,
+        "nonproxied_udp_enabled": False,
+    }
+    prefs_path.write_text(json.dumps(prefs))
 
 
 def bind_driver(driver: object, listener: EgressListener) -> None:

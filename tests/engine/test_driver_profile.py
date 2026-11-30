@@ -1,5 +1,6 @@
 """Driver construction keeps Chromium's profile inside the request runtime dir."""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,7 +29,7 @@ class DriverProfileTests(unittest.TestCase):
             window_size={"width": 1280, "height": 720},
         )
         fingerprint = DriverFingerprint.from_request(payload)
-        profile_dir = Path("/tmp/scrape/req-profile/profile")
+        profile_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
         with patch("botasaurus.browser.Driver", CaptureDriver):
             driver = create_driver_from_fingerprint(fingerprint, profile_dir)
@@ -49,9 +50,10 @@ class DriverProfileTests(unittest.TestCase):
             execution_mode="browser", proxy="http://proxy.example:8080"
         )
         fingerprint = DriverFingerprint.from_request(payload)
+        profile_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
         with patch("botasaurus.browser.Driver", CaptureDriver):
-            driver = create_driver_from_fingerprint(fingerprint, Path("/tmp/x"))
+            driver = create_driver_from_fingerprint(fingerprint, profile_dir)
         listener = driver_listener(driver)
         self.assertIsNotNone(listener)
         assert listener is not None
@@ -61,6 +63,10 @@ class DriverProfileTests(unittest.TestCase):
         self.assertNotIn("proxy", kwargs)
         self.assertEqual(kwargs["arguments"], listener.chrome_arguments)
         self.assertIn("--proxy-bypass-list=<-loopback>", listener.chrome_arguments)
+        prefs = json.loads((profile_dir / "Default" / "Preferences").read_text())
+        self.assertEqual(
+            prefs["webrtc"]["ip_handling_policy"], "disable_non_proxied_udp"
+        )
 
         close_driver(driver)
         self.assertIsNone(driver_listener(driver))

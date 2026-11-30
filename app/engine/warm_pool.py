@@ -28,7 +28,7 @@ from app.engine.driver_protocol import (
 )
 from app.infra.cgroup import cgroup_memory_under_pressure, read_cgroup_memory
 from app.logging_config import get_logger, log_event
-from app.security.egress_proxy import EgressListener, bind_driver
+from app.security.egress_proxy import EgressListener, bind_driver, seed_profile
 
 if TYPE_CHECKING:
     from app.schemas.request import ScrapeRequest
@@ -54,6 +54,7 @@ def create_driver_from_fingerprint(
 
     The user's proxy becomes the listener's upstream; Botasaurus never sees it,
     so every Chromium connection passes the SSRF policy with pinned DNS.
+    The profile is seeded first so WebRTC cannot send UDP around the listener.
     """
     from typing import cast
 
@@ -64,6 +65,7 @@ def create_driver_from_fingerprint(
         if fingerprint.window_size is not None
         else None
     )
+    seed_profile(spare_dir)
     listener = EgressListener(fingerprint.proxy)
     try:
         driver = Driver(
