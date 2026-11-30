@@ -19,7 +19,12 @@ from app.logging_config import (
     log_event,
     setup_logging,
 )
-from app.schemas.enums import ErrorCategory, ExecutionTier, TimeoutPhase
+from app.schemas.enums import (
+    ErrorCategory,
+    ExecutionTier,
+    NavigationMode,
+    TimeoutPhase,
+)
 from app.schemas.response import (
     ChallengeSignal,
     ScrapeDiagnostics,
@@ -65,6 +70,7 @@ class ScrapeFinishedEventTests(unittest.IsolatedAsyncioTestCase):
                 attempts=1,
                 render_ms=42,
                 execution_tier=ExecutionTier.HTTP_REQUEST,
+                strategy_used=NavigationMode.GOOGLE_GET,
             ),
         )
 
@@ -98,6 +104,7 @@ class ScrapeFinishedEventTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(payload["status"], 200)
                     self.assertEqual(payload["tier"], "http_request")
                     self.assertEqual(payload["execution_mode"], "request")
+                    self.assertEqual(payload["strategy_used"], "google_get")
                     self.assertNotIn("error_category", payload)
                     self.assertEqual(payload["outcome"], "ok")
                     self.assertEqual(payload["warm_hit"], False)

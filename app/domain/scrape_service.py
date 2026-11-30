@@ -84,6 +84,12 @@ def _emit_scrape_finished(
         host=host,
         execution_mode=payload.execution_mode.value,
         navigation_mode=payload.navigation_mode.value,
+        # What auto actually ran on the final attempt (null for the request tier).
+        strategy_used=(
+            diagnostics.strategy_used.value
+            if diagnostics.strategy_used is not None
+            else None
+        ),
         tier=tier,
         status=status_code,
         outcome=outcome,
