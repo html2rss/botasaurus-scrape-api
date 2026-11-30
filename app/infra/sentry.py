@@ -44,6 +44,13 @@ def _before_send(event: SentryEvent, hint: SentryEventHint) -> SentryEvent | Non
     return event
 
 
+def _data_collection(send_default_pii: bool) -> dict[str, Any]:
+    """Map SENTRY_SEND_DEFAULT_PII onto sentry-sdk 3 `data_collection`."""
+    if send_default_pii:
+        return {"user_info": True}
+    return {"user_info": False, "cookies": {"mode": "off"}}
+
+
 def setup_sentry(settings: Settings | None = None) -> bool:
     """Initialize Sentry (error tracking only) when SENTRY_DSN is set."""
     global _initialized
@@ -77,7 +84,7 @@ def _setup_sentry(sentry: SentrySettings, *, deployment_environment: str) -> boo
     init_kwargs: dict[str, Any] = {
         "dsn": dsn,
         "environment": sentry.effective_environment(deployment_environment),
-        "send_default_pii": sentry.send_default_pii,
+        "data_collection": _data_collection(sentry.send_default_pii),
         "integrations": [
             FastApiIntegration(),
             StarletteIntegration(),
