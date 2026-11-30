@@ -199,7 +199,7 @@ Request options (contract):
 - `window_size`: viewport object `{ "width": 1920, "height": 1080 }` passed to driver.
 - `lang`: browser language passed to driver (for example `en-US`).
 - `headless`: pass headless browser mode to driver. Default `false`.
-- `proxy`: proxy URL passed to driver. Invalid or blocked proxy URLs are rejected by SSRF guardrails.
+- `proxy`: upstream `http://` proxy URL (credentials allowed) for the browser and request tiers, chained behind the service's egress guard. Invalid or blocked proxy URLs are rejected by SSRF guardrails.
 
 Success response (`ScrapeSuccess`, HTTP 200):
 
@@ -324,7 +324,15 @@ Blocked targets include:
 
 Exception:
 
-- IPv6 NAT64 well-known prefix `64:ff9b::/96` is allowed.
+- IPv6 NAT64 well-known prefix `64:ff9b::/96` is allowed when the embedded IPv4 address is public. IPv4-mapped IPv6 (`::ffff:a.b.c.d`) is judged by its IPv4 address.
+
+The same policy also runs inside the browser and the request tier, not only on the input URL. Each Chromium driver (warm spares included) and each request-tier call sends all traffic through its own loopback egress proxy. That covers navigations, redirects, sub-resources, XHR/fetch, iframes and websockets. The proxy resolves each destination once, refuses blocked addresses, and connects to the exact IP it checked, so DNS rebinding cannot switch a host to a private address after the check. Chromium runs with `--proxy-bypass-list=<-loopback>`, `--disable-quic` and WebRTC limited to proxied UDP, so no traffic skips the proxy.
+
+- A refused sub-request is dropped and logged as `egress_blocked` (`dest_host`, `dest_port`, `reason`). The page still succeeds.
+- A refused main-frame navigation or redirect fails the scrape with an SSRF `validation` error.
+- A request `proxy` becomes the egress proxy's upstream. The proxy host is resolved and pinned the same way, and its credentials are sent as `Proxy-Authorization`. Destinations are still checked locally first, so a host the service cannot resolve fails even if the upstream could resolve it. Only `http://` upstream proxies are supported.
+
+Host-level egress filtering of the container network is out of scope.
 
 ## Isolation Guarantee
 
