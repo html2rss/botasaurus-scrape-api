@@ -3,8 +3,10 @@
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated
+from zoneinfo import ZoneInfo
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import AfterValidator, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -38,6 +40,18 @@ class SentrySettings(BaseSettings):
         return (self.environment or deployment_environment or "production").strip()
 
 
+def _check_timezone(value: str) -> str:
+    """Accept only IANA ids the bundled tz database knows (``Europe/Berlin``)."""
+    try:
+        ZoneInfo(value)
+    except (ValueError, KeyError) as exc:
+        raise ValueError(f"unknown IANA timezone: {value!r}") from exc
+    return value
+
+
+type IanaTimezone = Annotated[str, AfterValidator(_check_timezone)]
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
@@ -54,6 +68,9 @@ class Settings(BaseSettings):
     scrape_runtime_min_free_bytes: int = Field(
         default=256 * 1024 * 1024,
         validation_alias="SCRAPE_RUNTIME_MIN_FREE_BYTES",
+    )
+    scrape_default_timezone: IanaTimezone | None = Field(
+        default=None, validation_alias="SCRAPE_DEFAULT_TIMEZONE"
     )
     scrape_prewarm: bool = Field(default=False, validation_alias="SCRAPE_PREWARM")
     scrape_prewarm_idle_ttl_seconds: int = Field(

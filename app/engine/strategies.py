@@ -73,9 +73,15 @@ def configure_driver(
     payload: ScrapeRequest,
     target_url: str,
     collector: XhrCollector | None = None,
+    timezone: str | None = None,
 ) -> None:
     tab = resolve_cdp_tab(driver)
     if tab is not None:
+        if timezone is not None:
+            from botasaurus_driver import cdp
+
+            # Per-tab and kept across navigations; workers inherit it.
+            tab.send(cdp.emulation.set_timezone_override(timezone))
         if collector is not None:
             try:
                 collector.install(tab)
