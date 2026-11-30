@@ -67,7 +67,7 @@ class _ScenarioDriver(FakeDriver):
 
 class _ChallengeHtmlDriver(_ScenarioDriver):
     navigate_calls: ClassVar[int] = 0
-    page_body = "<html>Just a moment...</html>"
+    page_body = "<html><title>Just a moment...</title>cf-challenge</html>"
     timeout_on_nav = True
 
 
@@ -84,7 +84,7 @@ class _HardBlockDriver(_ScenarioDriver):
 
 class _SoftChallengeDriver(_ScenarioDriver):
     navigate_calls: ClassVar[int] = 0
-    page_body = "<html>Just a moment...</html>"
+    page_body = "<html><title>Just a moment...</title>cf-challenge</html>"
 
 
 class BrowserTierBypassTests(unittest.TestCase):
@@ -95,7 +95,7 @@ class BrowserTierBypassTests(unittest.TestCase):
         from app.infra.xhr_collector import XhrCollector
 
         driver = MagicMock()
-        driver.page_html = "<title>Just a moment...</title>"
+        driver.page_html = "<title>Just a moment...</title>cf-challenge"
         settle_page_state(
             driver, "https://example.com", XhrCollector("https://example.com")
         )
@@ -204,7 +204,7 @@ class BrowserTierChallengeTests(unittest.TestCase):
     def test_mid_wait_challenge_returns_challenge_block(self) -> None:
         class _MidWaitChallengeDriver(_ScenarioDriver):
             navigate_calls: ClassVar[int] = 0
-            page_body = "<html>Just a moment...</html>"
+            page_body = "<html><title>Just a moment...</title>cf-challenge</html>"
             wait_calls: ClassVar[int] = 0
 
             def wait_for_element(self, *_args: object, **_kwargs: Any) -> None:

@@ -6,11 +6,34 @@ from app.infra.detector import ChallengeDetector, describe_challenge
 
 class ChallengeDetectorUnitTests(unittest.TestCase):
     def test_detects_challenge_marker(self):
-        res = ChallengeDetector.detect("<html>Just a moment...</html>", 200)
+        res = ChallengeDetector.detect(
+            "<title>Just a moment...</title>cf-challenge", 200
+        )
         self.assertTrue(res.challenge_detected)
         self.assertTrue(res.blocked_detected)
         self.assertEqual(res.detected_marker, "Just a moment...")
         self.assertFalse(res.is_clean)
+
+    def test_single_cloudflare_marker_is_not_a_challenge(self):
+        for html in (
+            "<html><body>Just a moment... said the host</body></html>",
+            "<title>Just a moment...</title>",
+            "<script src='/cdn-cgi/challenge-platform/scripts/jsd/main.js'></script>",
+            "<p>Cloudflare Ray ID: abc</p>",
+        ):
+            with self.subTest(html=html):
+                self.assertTrue(ChallengeDetector.detect(html, 200).is_clean)
+
+    def test_two_cloudflare_markers_are_a_challenge(self):
+        res = ChallengeDetector.detect(
+            "<title> Just a moment... </title><script src='/cdn-cgi/challenge-platform/x'>",
+            200,
+        )
+        self.assertEqual(res.detected_marker, "Just a moment...")
+
+    def test_passive_script_does_not_hide_status_block(self):
+        html = "<script src='/cdn-cgi/challenge-platform/scripts/jsd/main.js'></script>"
+        self.assertTrue(ChallengeDetector.detect(html, 403).blocked_detected)
 
     def test_detects_http_status_block_without_marker(self):
         res = ChallengeDetector.detect("<html>Forbidden</html>", 403)

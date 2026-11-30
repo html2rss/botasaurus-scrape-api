@@ -192,7 +192,9 @@ class ScraperEngineUnitTests(unittest.TestCase):
 
             def __init__(self, *args: object, **kwargs: Any) -> None:
                 super().__init__(*args, **kwargs)
-                self.page_html = "<html>Just a moment...</html>"
+                self.page_html = (
+                    "<html><title>Just a moment...</title>cf-challenge</html>"
+                )
 
         driver = _ChunkDriver()
         assessment = readiness(
@@ -459,7 +461,7 @@ class ScraperEngineUnitTests(unittest.TestCase):
 
         payload = scrape_request()
         FakeRequest.response = FakeHttpResponse(
-            text="<html>Just a moment...</html>",
+            text="<html><title>Just a moment...</title>cf-challenge</html>",
             status_code=403,
             headers={"content-type": "text/html"},
             url="https://example.com/",

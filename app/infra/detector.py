@@ -1,6 +1,7 @@
 """Anti-bot challenge detection from HTML and driver signals."""
 
 import logging
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -10,26 +11,60 @@ from app.schemas.response import ChallengeSignal
 
 logger = get_logger()
 
-# Markers shared with html2rss BlockedSurface via tests/fixtures/challenge/.
-# One-sided substrings without a shared fixture were deleted in the corpus trim.
-_CHALLENGE_MARKERS: tuple[str, ...] = (
-    "Just a moment...",
-    "checking your browser before accessing",
-    "Enable JavaScript and cookies to continue",
-    "cf-challenge",
-    "cdn-cgi/challenge-platform",
-    "cloudflare ray id",
-    "captcha-delivery.com",
-    "Vercel Security Checkpoint",
-    "checking the security",
-    "vercel.com/security",
+
+@dataclass(frozen=True, slots=True)
+class _Signature:
+    """Vendor interstitial: ``min_matches`` distinct markers must all appear."""
+
+    min_matches: int
+    markers: tuple[tuple[str, re.Pattern[str]], ...]
+
+
+def _lit(text: str) -> tuple[str, re.Pattern[str]]:
+    return text, re.compile(re.escape(text), re.IGNORECASE)
+
+
+# Mirrors html2rss BlockedSurface (tests/fixtures/challenge/). Cloudflare injects
+# ``cdn-cgi/challenge-platform`` scripts into ordinary pages, so no single
+# marker there is proof of a challenge; "Just a moment..." counts only as a title.
+_SIGNATURES: tuple[_Signature, ...] = (
+    _Signature(
+        2,
+        (
+            (
+                "Just a moment...",
+                re.compile(r"<title>\s*just a moment\.\.\.\s*</title>", re.IGNORECASE),
+            ),
+            _lit("checking your browser before accessing"),
+            _lit("Enable JavaScript and cookies to continue"),
+            _lit("cdn-cgi/challenge-platform"),
+            _lit("cf-challenge"),
+            _lit("cloudflare ray id"),
+        ),
+    ),
+    _Signature(
+        2, (_lit("captcha-delivery.com"), _lit("DataDome"), _lit("interstitial"))
+    ),
+    _Signature(
+        1,
+        (
+            _lit("Vercel Security Checkpoint"),
+            _lit("vercel.com/security"),
+            _lit("checking the security"),
+        ),
+    ),
 )
 
 _BLOCK_STATUS_CODES = frozenset({401, 403, 429})
 
-_CHALLENGE_MARKERS_PAIRS: tuple[tuple[str, str], ...] = tuple(
-    (m, m.lower()) for m in _CHALLENGE_MARKERS
-)
+
+def _html_marker(html: str) -> str | None:
+    """First matched marker of the first vendor signature that is satisfied."""
+    for signature in _SIGNATURES:
+        hits = [label for label, rx in signature.markers if rx.search(html)]
+        if len(hits) >= signature.min_matches:
+            return hits[0]
+    return None
 
 
 _VENDOR_BY_MARKER_PART: tuple[tuple[str, str], ...] = (
@@ -118,11 +153,7 @@ class ChallengeDetector:
 
         # 2. HTML text markers (only inspect if driver check did not match)
         if matched_marker is None and html:
-            lower_html = html.lower()
-            for marker, marker_lower in _CHALLENGE_MARKERS_PAIRS:
-                if marker_lower in lower_html:
-                    matched_marker = marker
-                    break
+            matched_marker = _html_marker(html)
 
         # 3. Header signals: cf-mitigated is only sent on challenges.
         if matched_marker is None and header_keys.get("cf-mitigated") == "challenge":

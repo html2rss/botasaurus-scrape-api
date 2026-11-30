@@ -32,6 +32,12 @@ class ChallengeCorpusTests(unittest.TestCase):
         html = (_FIXTURE_DIR / "clean_datadome_tag.html").read_text()
         self.assertTrue(ChallengeDetector.detect(html, 200).is_clean)
 
+    def test_clean_page_with_cloudflare_passive_scripts_is_clean(self) -> None:
+        html = (_FIXTURE_DIR / "clean_cloudflare_passive.html").read_text()
+        self.assertIn("cdn-cgi/challenge-platform/scripts/jsd/main.js", html)
+        self.assertIn("cdn-cgi/challenge-platform/scripts/precursor/main.js", html)
+        self.assertTrue(ChallengeDetector.detect(html, 200).is_clean)
+
     def test_cloudflare_fixture_reports_marker(self) -> None:
         html = (_FIXTURE_DIR / "cloudflare_interstitial.html").read_text()
         assessment = ChallengeDetector.detect(html, 200)
