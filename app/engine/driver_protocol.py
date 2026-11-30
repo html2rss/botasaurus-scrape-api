@@ -8,6 +8,7 @@ import logging
 from typing import Any, Protocol
 
 from app.logging_config import get_logger, log_event
+from app.security.egress_proxy import release_driver
 
 logger = get_logger()
 
@@ -94,3 +95,5 @@ def close_driver(driver: DriverProtocol) -> None:
         driver.close()
     except Exception as exc:
         log_event(logger, logging.WARNING, "driver_close_failed", error=str(exc))
+    finally:
+        release_driver(driver)

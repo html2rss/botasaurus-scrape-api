@@ -17,7 +17,8 @@ from app.infra.detector import ChallengeDetector, describe_challenge
 from app.logging_config import get_logger, log_event
 from app.schemas.enums import ErrorCategory, ExecutionMode, ExecutionTier, TimeoutPhase
 from app.schemas.request import ScrapeRequest
-from app.schemas.response import ScrapeError, ScrapeSuccess
+from app.schemas.response import ScrapeError, ScrapeSuccess, validation_error
+from app.security.egress_proxy import EgressListener
 
 logger = get_logger()
 
@@ -61,21 +62,33 @@ def run_request_tier(
     )
 
     req_headers = dict(payload.headers) if payload.headers else {}
-    proxies = {"http": payload.proxy, "https": payload.proxy} if payload.proxy else None
+    # Every hop (redirects included) goes through a per-call egress listener
+    # that pins DNS and refuses blocked addresses; payload.proxy is its upstream.
+    listener = EgressListener(payload.proxy)
+    proxies = {"http": listener.url, "https": listener.url}
 
     req = Request()
     resp: HttpResponse | None = None
     try:
-        resp = req.get(
-            target_url,
-            headers=req_headers if req_headers else None,
-            cookies=payload.cookies,
-            user_agent=payload.effective_user_agent,
-            proxies=proxies,
-            timeout=remaining_budget,
-            browser="chrome",
-            allow_redirects=True,
-        )
+        try:
+            resp = req.get(
+                target_url,
+                headers=req_headers if req_headers else None,
+                cookies=payload.cookies,
+                user_agent=payload.effective_user_agent,
+                proxies=proxies,
+                timeout=remaining_budget,
+                browser="chrome",
+                allow_redirects=True,
+            )
+        except Exception:
+            if listener.blocked:
+                return validation_error(
+                    target_url,
+                    next(reversed(listener.blocked.values())),
+                    request_id=request_id,
+                )
+            raise
 
         html = resp.text or ""
         status_code = int(resp.status_code) if resp.status_code is not None else 200
@@ -172,6 +185,7 @@ def run_request_tier(
             cookies=jar_cookies(resp.cookies, target_url, final_url),
         )
     finally:
+        listener.close()
         try:
             req.close()
         except Exception:

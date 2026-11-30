@@ -2,10 +2,20 @@
 
 import ipaddress
 import socket
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
 _NAT64_WELL_KNOWN_PREFIX = ipaddress.ip_network("64:ff9b::/96")
+
+type IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+type Resolver = Callable[[str, int | None], Sequence[str]]
+
+
+def system_resolve(host: str, port: int | None) -> list[str]:
+    """Resolve every address for ``host``; raises ``socket.gaierror``."""
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    return [str(info[4][0]) for info in infos if info[4]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,11 +25,21 @@ class ValidationResult:
     error_message: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class PinnedHost:
+    """Addresses checked for ``host``; callers connect to these, never re-resolve."""
+
+    host: str
+    addresses: tuple[IPAddress, ...]
+
+
 class UrlGuard:
     """Deep module enforcing network security and SSRF prevention guardrails."""
 
     @classmethod
-    def is_blocked_ip(cls, ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    def is_blocked_ip(cls, ip: IPAddress) -> bool:
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            return cls.is_blocked_ip(ip.ipv4_mapped)
         if isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_WELL_KNOWN_PREFIX:
             try:
                 embedded_ipv4 = ipaddress.IPv4Address(ip.packed[-4:])
@@ -54,7 +74,17 @@ class UrlGuard:
                 error_message="URL must include a hostname",
             )
 
-        normalized_host = host.strip().lower().rstrip(".")
+        decision = cls.resolve_host(host, parsed.port)
+        if isinstance(decision, ValidationResult):
+            return decision
+        return ValidationResult(is_allowed=True, status_code=200, error_message=None)
+
+    @classmethod
+    def resolve_host(
+        cls, host: str, port: int | None, resolver: Resolver = system_resolve
+    ) -> PinnedHost | ValidationResult:
+        """Resolve ``host`` once and allow it only if every address is public."""
+        normalized_host = host.strip().strip("[]").lower().rstrip(".")
         if normalized_host == "localhost" or normalized_host.endswith(".localhost"):
             return ValidationResult(
                 is_allowed=False,
@@ -63,23 +93,18 @@ class UrlGuard:
             )
 
         try:
-            addr_infos = socket.getaddrinfo(host, parsed.port, type=socket.SOCK_STREAM)
-        except socket.gaierror:
+            ip_texts = resolver(normalized_host, port)
+        except OSError, UnicodeError:
             return ValidationResult(
                 is_allowed=False,
                 status_code=400,
                 error_message="Hostname could not be resolved",
             )
 
-        resolved_ips: set[str] = set()
-        for info in addr_infos:
-            sockaddr = info[4]
-            if sockaddr:
-                resolved_ips.add(str(sockaddr[0]))
-
-        for ip_text in resolved_ips:
+        addresses: list[IPAddress] = []
+        for ip_text in dict.fromkeys(ip_texts):
             try:
-                ip = ipaddress.ip_address(ip_text)
+                ip = ipaddress.ip_address(ip_text.split("%", 1)[0])
             except ValueError:
                 continue
             if cls.is_blocked_ip(ip):
@@ -88,8 +113,14 @@ class UrlGuard:
                     status_code=403,
                     error_message=f"Target resolved to blocked IP address: {ip_text}",
                 )
-
-        return ValidationResult(is_allowed=True, status_code=200, error_message=None)
+            addresses.append(ip)
+        if not addresses:
+            return ValidationResult(
+                is_allowed=False,
+                status_code=400,
+                error_message="Hostname could not be resolved",
+            )
+        return PinnedHost(host=normalized_host, addresses=tuple(addresses))
 
     @classmethod
     def validate_proxy(cls, proxy_url: str) -> ValidationResult:

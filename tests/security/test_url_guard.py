@@ -38,3 +38,26 @@ class UrlGuardUnitTests(unittest.TestCase):
     def test_is_blocked_ip_still_blocks_loopback(self):
         loopback = ipaddress.ip_address("127.0.0.1")
         self.assertTrue(UrlGuard.is_blocked_ip(loopback))
+
+
+class UrlGuardResolveHostTests(unittest.TestCase):
+    def test_ipv4_mapped_ipv6_is_blocked(self):
+        self.assertTrue(
+            UrlGuard.is_blocked_ip(ipaddress.ip_address("::ffff:169.254.169.254"))
+        )
+
+    def test_any_blocked_address_blocks_the_host(self):
+        decision = UrlGuard.resolve_host(
+            "mixed.example", 443, resolver=lambda _h, _p: ["93.184.215.14", "10.0.0.5"]
+        )
+        self.assertFalse(getattr(decision, "is_allowed", True))
+        self.assertEqual(getattr(decision, "status_code", None), 403)
+
+    def test_public_host_is_pinned_to_resolved_addresses(self):
+        decision = UrlGuard.resolve_host(
+            "pub.example", 80, resolver=lambda _h, _p: ["93.184.215.14"]
+        )
+        self.assertEqual(
+            getattr(decision, "addresses", None),
+            (ipaddress.ip_address("93.184.215.14"),),
+        )
