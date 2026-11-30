@@ -359,6 +359,10 @@ driver = create_driver_from_fingerprint(fingerprint, Path(tempfile.mkdtemp(dir="
 try:
     listener = driver_listener(driver)
     assert listener is not None, "driver has no egress listener"
+    collector = XhrCollector("http://127.0.0.1:4010/health")
+    tab = resolve_cdp_tab(driver)
+    assert tab is not None, "no CDP tab"
+    collector.install(tab)
     driver.get(
         "data:text/html,<h1>probe</h1>"
         "<img src=http://169.254.169.254/latest/meta-data/>"
@@ -370,10 +374,8 @@ try:
         time.sleep(0.2)
     assert {"169.254.169.254", "10.0.0.1"} <= set(listener.blocked), listener.blocked
     assert "probe" in (driver.page_html or ""), "page with blocked sub-requests did not render"
-    collector = XhrCollector("http://127.0.0.1:4010/health")
-    tab = resolve_cdp_tab(driver)
-    assert tab is not None, "no CDP tab"
-    collector.install(tab)
+    # Iframe navigations are Documents too; they must not count as main frame.
+    assert not {"10.0.0.1", "169.254.169.254"} & set(collector.main_frame_hosts), collector.main_frame_hosts
     driver.get("http://127.0.0.1:4010/health", timeout=20)
     assert "botasaurus_version" not in (driver.page_html or ""), "Chromium reached the API on loopback"
     assert "127.0.0.1" in collector.main_frame_hosts, collector.main_frame_hosts

@@ -187,16 +187,21 @@ class EgressListenerTests(unittest.TestCase):
         assert reason is not None
         self.assertIn("127.0.0.1", reason)
 
-    def test_blocked_ledger_keeps_only_the_latest_entries(self) -> None:
-        with EgressListener() as listener:
-            for octet in range(1, 71):
-                _exchange(
-                    listener, f"CONNECT 10.0.0.{octet}:443 HTTP/1.1\r\n\r\n".encode()
-                )
+    def test_blocked_ledger_dedupes_hosts_and_never_evicts(self) -> None:
+        with (
+            patch.object(egress_proxy, "BLOCKED_LEDGER_LIMIT", 4),
+            EgressListener() as listener,
+        ):
+            _exchange(listener, b"CONNECT 127.0.0.1:443 HTTP/1.1\r\n\r\n")
+            for _ in range(10):
+                _exchange(listener, b"CONNECT 10.0.0.1:443 HTTP/1.1\r\n\r\n")
+            for octet in range(2, 9):
+                raw = f"CONNECT 10.0.0.{octet}:443 HTTP/1.1\r\n\r\n".encode()
+                self.assertTrue(_exchange(listener, raw).startswith(b"HTTP/1.1 403"))
         blocked = listener.blocked
-        self.assertEqual(len(blocked), egress_proxy.BLOCKED_LEDGER_LIMIT)
-        self.assertIn("10.0.0.70", blocked)
-        self.assertNotIn("10.0.0.1", blocked)
+        self.assertEqual(
+            list(blocked), ["127.0.0.1", "10.0.0.1", "10.0.0.2", "10.0.0.3"]
+        )
 
     def test_resolution_runs_on_bounded_dns_executor(self) -> None:
         seen: list[str] = []

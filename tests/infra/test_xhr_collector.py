@@ -84,23 +84,23 @@ class XhrCollectorTests(unittest.TestCase):
         document_type = type("T", (), {"value": "Document"})()
         image_type = type("T", (), {"value": "Image"})()
 
-        def event(rid: str, loader: str, url: str, kind: object) -> object:
+        def event(rid: str, frame: str, url: str, kind: object) -> object:
             request = type("Q", (), {"url": url})()
-            return type(
-                "E",
-                (),
-                {
-                    "request_id": rid,
-                    "loader_id": loader,
-                    "request": request,
-                    "type_": kind,
-                },
-            )()
+            fields = {
+                "request_id": rid,
+                "loader_id": rid,
+                "frame_id": frame,
+                "request": request,
+                "type_": kind,
+            }
+            return type("E", (), fields)()
 
-        handler(event("L1", "L1", "https://public.example/", document_type))
-        handler(event("L1", "L1", "http://169.254.169.254/x", document_type))
-        handler(event("R7", "L1", "https://10.0.0.1/pixel.gif", image_type))
-        handler(event("F2", "F9", "https://iframe.example/", document_type))
+        main = FakeTab.MAIN_FRAME_ID
+        handler(event("L1", main, "https://public.example/", document_type))
+        handler(event("L1", main, "http://169.254.169.254/x", document_type))
+        handler(event("R7", main, "https://10.0.0.1/pixel.gif", image_type))
+        # An iframe navigation is also a Document whose request id == loader id.
+        handler(event("F2", "CHILD", "http://127.0.0.1/", document_type))
         self.assertEqual(
             self.collector.main_frame_hosts, ("public.example", "169.254.169.254")
         )

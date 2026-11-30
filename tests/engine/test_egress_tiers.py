@@ -62,6 +62,15 @@ class _RecordingTab(FakeDriverTab):
     def add_handler(self, event_type: type[Any], handler: Any, /) -> None:
         self.handlers[event_type.__name__] = handler
 
+    def send(self, cdp_obj: Any) -> Any:
+        if next(cdp_obj).get("method") != "Page.getFrameTree":
+            return None
+        try:
+            cdp_obj.send({"frameTree": {"frame": {"id": "MAIN"}}})
+        except StopIteration as exc:
+            return exc.value
+        return None
+
 
 def _main_frame_event(url: str) -> object:
     kind = type("T", (), {"value": "Document"})()
@@ -69,7 +78,13 @@ def _main_frame_event(url: str) -> object:
     return type(
         "E",
         (),
-        {"request_id": "L1", "loader_id": "L1", "request": request, "type_": kind},
+        {
+            "request_id": "L1",
+            "loader_id": "L1",
+            "frame_id": "MAIN",
+            "request": request,
+            "type_": kind,
+        },
     )()
 
 

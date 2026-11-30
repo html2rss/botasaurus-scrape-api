@@ -30,7 +30,7 @@ type HostResolver = Callable[[str, int], PinnedHost | ValidationResult]
 # Module-level so tests can shorten them.
 RESOLVE_TIMEOUT_SECONDS = 5.0
 HEAD_TIMEOUT_SECONDS = 10.0
-BLOCKED_LEDGER_LIMIT = 64
+BLOCKED_LEDGER_LIMIT = 1024
 _HEAD_LIMIT = 64 * 1024
 _PUMP_CHUNK = 64 * 1024
 _HOP_HEADERS = frozenset(
@@ -202,11 +202,12 @@ class EgressListener:
             raise OSError(decision.error_message or "Hostname could not be resolved")
         reason = decision.error_message or "Target is blocked"
         key = host.lower().rstrip(".")
+        # One entry per host, first reason kept; once full, new hosts are still
+        # refused but not recorded, so a flood can never evict an earlier
+        # (typically main-frame) hit.
         with self._blocked_lock:
-            self._blocked.pop(key, None)
-            self._blocked[key] = reason
-            while len(self._blocked) > BLOCKED_LEDGER_LIMIT:
-                del self._blocked[next(iter(self._blocked))]
+            if key in self._blocked or len(self._blocked) < BLOCKED_LEDGER_LIMIT:
+                self._blocked.setdefault(key, reason)
         log_event(
             logger,
             logging.WARNING,

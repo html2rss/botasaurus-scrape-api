@@ -252,6 +252,8 @@ class FakeNetworkResponse:
 class FakeTab:
     """Minimal CDP tab stub for XhrCollector unit tests."""
 
+    MAIN_FRAME_ID = "MAIN"
+
     def __init__(self, bodies: dict[str, tuple[str, bool]] | None = None) -> None:
         self.bodies = bodies or {}
         self.network_enabled = False
@@ -274,6 +276,12 @@ class FakeTab:
             body, b64 = self.bodies.get(rid, ("", False))
             try:
                 cdp_obj.send({"body": body, "base64Encoded": b64})
+            except StopIteration as exc:
+                return exc.value
+            return None
+        if method == "Page.getFrameTree":
+            try:
+                cdp_obj.send({"frameTree": {"frame": {"id": self.MAIN_FRAME_ID}}})
             except StopIteration as exc:
                 return exc.value
             return None
