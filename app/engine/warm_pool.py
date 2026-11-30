@@ -47,6 +47,12 @@ MemoryPressureCheck = Callable[[], bool]
 Clock = Callable[[], float]
 
 
+# Xvfb has no GL, so headed Chromium had no WebGL context at all (a hard
+# "not a real browser" tell); headless already falls back to SwiftShader.
+# Both now expose the same software WebGL renderer.
+RENDER_ARGUMENTS = ("--use-angle=swiftshader", "--enable-unsafe-swiftshader")
+
+
 def create_driver_from_fingerprint(
     fingerprint: DriverFingerprint, spare_dir: Path
 ) -> DriverProtocol:
@@ -71,7 +77,7 @@ def create_driver_from_fingerprint(
         driver = Driver(
             headless=fingerprint.headless,
             enable_xvfb_virtual_display=not fingerprint.headless,
-            arguments=listener.chrome_arguments,
+            arguments=[*listener.chrome_arguments, *RENDER_ARGUMENTS],
             profile=str(spare_dir),
             tiny_profile=False,
             block_images=fingerprint.block_images,

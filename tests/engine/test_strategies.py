@@ -50,6 +50,23 @@ class StrategyTests(unittest.TestCase):
             [{"name": "ok", "value": "y", "url": "https://e.com/a/b", "path": "/"}],
         )
 
+    def test_configure_driver_overrides_timezone_on_the_tab(self) -> None:
+        mock_driver = MagicMock()
+        configure_driver(
+            cast(DriverProtocol, mock_driver),
+            scrape_request(),
+            "https://example.com/",
+            timezone="Europe/Berlin",
+        )
+        (command,) = mock_driver._tab.send.call_args.args
+        self.assertEqual(
+            next(command),
+            {
+                "method": "Emulation.setTimezoneOverride",
+                "params": {"timezoneId": "Europe/Berlin"},
+            },
+        )
+
     def test_configure_driver_empty_tab_stopiteration(self) -> None:
         class EmptyTabDriver:
             @property

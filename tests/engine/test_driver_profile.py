@@ -9,7 +9,11 @@ from unittest.mock import patch
 from app.config import get_settings
 from app.engine import ScraperEngine
 from app.engine.driver_protocol import close_driver
-from app.engine.warm_pool import DriverFingerprint, create_driver_from_fingerprint
+from app.engine.warm_pool import (
+    RENDER_ARGUMENTS,
+    DriverFingerprint,
+    create_driver_from_fingerprint,
+)
 from app.schemas.response import ScrapeSuccess
 from app.security.egress_proxy import driver_listener
 from tests.support.factories import scrape_request
@@ -61,7 +65,9 @@ class DriverProfileTests(unittest.TestCase):
         assert kwargs is not None
         # The user proxy is the listener's upstream, never Chromium's.
         self.assertNotIn("proxy", kwargs)
-        self.assertEqual(kwargs["arguments"], listener.chrome_arguments)
+        self.assertEqual(
+            kwargs["arguments"], [*listener.chrome_arguments, *RENDER_ARGUMENTS]
+        )
         self.assertIn("--proxy-bypass-list=<-loopback>", listener.chrome_arguments)
         prefs = json.loads((profile_dir / "Default" / "Preferences").read_text())
         self.assertEqual(
@@ -92,6 +98,30 @@ class DriverProfileTests(unittest.TestCase):
         profile = Path(str(kwargs["profile"]))
         self.assertTrue(str(profile).startswith(str(runtime_root)))
         self.assertIn("req-profile", str(profile))
+        self.assertIn("--use-angle=swiftshader", kwargs["arguments"])
+
+    def test_browser_timezone_falls_back_to_settings_default(self) -> None:
+        settings = get_settings().model_copy(
+            update={"scrape_default_timezone": "Europe/Berlin"}
+        )
+        cases = {None: "Europe/Berlin", "Asia/Tokyo": "Asia/Tokyo"}
+        for requested, expected in cases.items():
+            with (
+                self.subTest(requested=requested),
+                tempfile.TemporaryDirectory() as tmp,
+                patch("botasaurus.browser.Driver", CaptureDriver),
+                patch("app.engine.browser_tier.configure_driver") as configure,
+            ):
+                engine = ScraperEngine(settings=settings, runtime_root=Path(tmp))
+                engine.execute(
+                    scrape_request(
+                        execution_mode="browser",
+                        navigation_mode="get",
+                        max_retries=0,
+                        timezone=requested,
+                    )
+                )
+            self.assertEqual(configure.call_args.kwargs["timezone"], expected)
 
 
 if __name__ == "__main__":
