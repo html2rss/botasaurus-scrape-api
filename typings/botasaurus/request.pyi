@@ -4,7 +4,8 @@ from typing import Any, Literal
 class HttpResponse:
     text: str | None
     status_code: int | None
-    headers: dict[str, str]
+    # tls-client folds a repeated header into a list of its values.
+    headers: dict[str, str | list[str]]
     url: str
     cookies: CookieJar
 

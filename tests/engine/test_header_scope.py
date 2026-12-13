@@ -11,6 +11,7 @@ from app.config import get_settings
 from app.engine import ScraperEngine
 from app.engine.driver_protocol import DriverProtocol
 from app.engine.strategies import configure_driver
+from app.schemas.enums import ErrorCategory, TimeoutPhase
 from app.schemas.response import ScrapeError, ScrapeSuccess
 from tests.support.factories import scrape_request
 from tests.support.fakes import (
@@ -155,7 +156,7 @@ class ChromiumUnsafeHeaderRuleTests(unittest.TestCase):
         self.assertFalse(_kept("X-Nul", "a\0b"))
 
 
-def _redirect(url: str, location: str) -> FakeHttpResponse:
+def _redirect(url: str, location: str | list[str]) -> FakeHttpResponse:
     return FakeHttpResponse(
         text="", status_code=302, headers={"Location": location}, url=url
     )
@@ -231,6 +232,54 @@ class RequestTierHeaderScopeTests(unittest.TestCase):
                 result = engine.execute(payload)
 
         self.assertIsInstance(result, ScrapeError)
+        self.assertEqual([url for url, _ in request_cls.calls], [TARGET])
+
+    def _execute_error(
+        self, request_cls: type[RoutedFakeRequest], budget: list[int] | None = None
+    ) -> ScrapeError:
+        payload = scrape_request(url=TARGET, execution_mode="request")
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = ScraperEngine(settings=get_settings(), runtime_root=Path(tmp))
+            with (
+                patch("botasaurus.request.Request", request_cls),
+                patch(
+                    "app.engine.request_tier.remaining_total_seconds",
+                    side_effect=budget or [30] * 20,
+                ),
+            ):
+                result = engine.execute(payload)
+        self.assertIsInstance(result, ScrapeError)
+        assert isinstance(result, ScrapeError)
+        return result
+
+    def test_first_location_wins_when_the_header_repeats(self) -> None:
+        moved = "https://example.com/moved"
+        request_cls = routed_request_cls(
+            {TARGET: _redirect(TARGET, ["/moved", "/elsewhere"]), moved: _page(moved)}
+        )
+
+        result = self._execute(request_cls)
+
+        self.assertEqual(result.final_url, moved)
+
+    def test_redirect_chain_stops_after_ten_hops(self) -> None:
+        request_cls = routed_request_cls({TARGET: _redirect(TARGET, TARGET)})
+
+        result = self._execute_error(request_cls)
+
+        self.assertEqual(len(request_cls.calls), 11)
+        self.assertIn("Exceeded 10 redirects", result.error)
+
+    def test_budget_running_out_mid_chain_is_a_timeout(self) -> None:
+        moved = "https://example.com/moved"
+        request_cls = routed_request_cls(
+            {TARGET: _redirect(TARGET, "/moved"), moved: _page(moved)}
+        )
+
+        result = self._execute_error(request_cls, budget=[30, 30, 0])
+
+        self.assertEqual(result.error_category, ErrorCategory.TIMEOUT)
+        self.assertEqual(result.diagnostics.timeout_phase, TimeoutPhase.WORK)
         self.assertEqual([url for url, _ in request_cls.calls], [TARGET])
 
     def test_no_headers_sent_when_none_requested(self) -> None:

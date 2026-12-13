@@ -233,7 +233,7 @@ class FakeHttpResponse:
         *,
         text: str,
         status_code: int,
-        headers: dict[str, str],
+        headers: dict[str, str | list[str]],
         url: str,
     ) -> None:
         self.text = text
@@ -280,7 +280,7 @@ def fake_request_cls(
     html: str = "<html>ok</html>",
     url: str = "https://example.com/",
     status_code: int = 200,
-    headers: dict[str, str] | None = None,
+    headers: dict[str, str | list[str]] | None = None,
 ) -> type[FakeRequest]:
     """Build a patchable botasaurus Request substitute returning one canned response."""
     response = FakeHttpResponse(

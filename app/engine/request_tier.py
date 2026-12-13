@@ -35,10 +35,11 @@ _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 def _location(resp: HttpResponse) -> str | None:
     if resp.status_code not in _REDIRECT_STATUSES:
         return None
-    return next(
-        (str(v) for k, v in (resp.headers or {}).items() if k.lower() == "location"),
-        None,
-    )
+    for name, value in (resp.headers or {}).items():
+        if name.lower() == "location":
+            # tls-client returns a repeated header as a list; browsers use the first.
+            return value[0] if isinstance(value, list) else value
+    return None
 
 
 def _fetch(
