@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.engine import ScraperEngine
 from app.engine.driver_protocol import DriverProtocol
 from app.engine.strategies import configure_driver
-from app.schemas.response import ScrapeSuccess
+from app.schemas.response import ScrapeError, ScrapeSuccess
 from tests.support.factories import scrape_request
 from tests.support.fakes import (
     FakeHttpResponse,
@@ -72,6 +72,21 @@ class BrowserHeaderScopeTests(unittest.TestCase):
         ):
             with self.subTest(hop=hop):
                 self.assertIsNone(driver.tab.pause(hop))
+
+    def test_headers_chromium_refuses_are_dropped_not_left_paused(self) -> None:
+        driver = _driver_for(
+            {
+                "Host": "x.test",
+                "Transfer-Encoding": "chunked",
+                "Proxy-Authorization": "x",
+                "Bad Name": "x",
+                "X-Split": "a\r\nb",
+                "X-Api-Key": "secret",
+            }
+        )
+
+        self.assertEqual(driver.tab.pause(TARGET), {"X-Api-Key": "secret"})
+        self.assertEqual(_driver_for({"Host": "x.test"}).state.fetch_patterns, [])
 
     def test_no_interception_without_headers(self) -> None:
         no_headers: tuple[dict[str, str] | None, ...] = (None, {})
@@ -146,6 +161,19 @@ class RequestTierHeaderScopeTests(unittest.TestCase):
         self.assertIsNone(off_origin["cookies"])
         self.assertEqual(off_origin["headers"], {"Cookie": "earned=1"})
         self.assertEqual(result.cookies, {"earned": "1"})
+
+    def test_redirect_to_non_http_scheme_is_not_followed(self) -> None:
+        request_cls = routed_request_cls(
+            {TARGET: _redirect(TARGET, "ftp://example.com/")}
+        )
+        payload = scrape_request(url=TARGET, execution_mode="request")
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = ScraperEngine(settings=get_settings(), runtime_root=Path(tmp))
+            with patch("botasaurus.request.Request", request_cls):
+                result = engine.execute(payload)
+
+        self.assertIsInstance(result, ScrapeError)
+        self.assertEqual([url for url, _ in request_cls.calls], [TARGET])
 
     def test_no_headers_sent_when_none_requested(self) -> None:
         request_cls = routed_request_cls({TARGET: _page(TARGET)})

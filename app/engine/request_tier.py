@@ -86,6 +86,8 @@ def _fetch(
         if location is None:
             return resp, jar
         url = urljoin(resp.url or url, location)
+        if url_origin(url) is None:
+            raise RuntimeError("Redirect to a non-http(s) URL")
     raise RuntimeError(f"Exceeded {_MAX_REDIRECTS} redirects")
 
 

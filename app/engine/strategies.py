@@ -1,6 +1,7 @@
 """Browser navigation strategies and driver interaction helpers."""
 
 import logging
+import re
 from urllib.parse import urlparse
 
 from app.engine.driver_protocol import DriverProtocol, TabProtocol, resolve_cdp_tab
@@ -14,7 +15,7 @@ from app.logging_config import get_logger, log_event
 from app.schemas.enums import NavigationMode
 from app.schemas.request import ScrapeRequest
 from app.schemas.response import XhrResponse
-from app.security.url_guard import Origin, url_origin
+from app.security.url_guard import DEFAULT_PORTS, Origin, url_origin
 
 logger = get_logger()
 
@@ -118,9 +119,36 @@ def configure_driver(
 def _origin_pattern(origin: Origin) -> str:
     scheme, host, port = origin
     authority = f"[{host}]" if ":" in host else host
-    if port != {"http": 80, "https": 443}.get(scheme):
+    if port != DEFAULT_PORTS.get(scheme):
         authority = f"{authority}:{port}"
     return f"{scheme}://{authority}/*"
+
+
+# Fetch.continueRequest refuses these ("Unsafe header", Chromium 14x), and a
+# refused override leaves the request paused until the navigation times out.
+_FETCH_UNSAFE_HEADERS = frozenset(
+    {
+        "content-length",
+        "cookie2",
+        "host",
+        "keep-alive",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    }
+)
+_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+
+
+def _fetch_safe(name: str, value: str) -> bool:
+    lowered = name.lower()
+    return (
+        _HEADER_NAME.fullmatch(name) is not None
+        and lowered not in _FETCH_UNSAFE_HEADERS
+        and not lowered.startswith("proxy-")
+        and not any(c in value for c in "\0\r\n")
+    )
 
 
 def scope_headers_to_origin(
@@ -134,10 +162,15 @@ def scope_headers_to_origin(
     """
     from botasaurus_driver import cdp
 
+    safe = {name: value for name, value in headers.items() if _fetch_safe(name, value)}
+    if dropped := sorted(headers.keys() - safe.keys()):
+        log_event(
+            logger, logging.INFO, "scoped_headers_dropped", names=",".join(dropped)
+        )
     origin = url_origin(target_url)
-    if origin is None:
+    if origin is None or not safe:
         return
-    names = {name.lower() for name in headers}
+    names = {name.lower() for name in safe}
 
     def on_paused(event: cdp.fetch.RequestPaused) -> None:
         override: list[cdp.fetch.HeaderEntry] | None = None
@@ -147,7 +180,7 @@ def scope_headers_to_origin(
                     name: str(value)
                     for name, value in event.request.headers.items()
                     if name.lower() not in names
-                } | headers
+                } | safe
                 override = [
                     cdp.fetch.HeaderEntry(name=name, value=value)
                     for name, value in merged.items()

@@ -33,7 +33,7 @@ def system_resolve(host: str, port: int | None) -> list[str]:
     return [str(info[4][0]) for info in infos if info[4]]
 
 
-_DEFAULT_PORTS = {"http": 80, "https": 443}
+DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 def url_origin(url: str) -> Origin | None:
@@ -41,7 +41,7 @@ def url_origin(url: str) -> Origin | None:
     try:
         parts = urlsplit(url)
         scheme = parts.scheme.lower()
-        port = parts.port or _DEFAULT_PORTS.get(scheme)
+        port = parts.port or DEFAULT_PORTS.get(scheme)
     except ValueError:
         return None
     if port is None or not parts.hostname:
