@@ -214,7 +214,7 @@ def scope_headers_to_origin(
                     for name, value in merged.items()
                 ]
         except Exception as exc:
-            logger.debug("scoped_headers_failed error=%s", exc)
+            log_event(logger, logging.WARNING, "scoped_headers_failed", error=str(exc))
         # Runs on the CDP listener thread: waiting for the reply would deadlock.
         tab.send(
             cdp.fetch.continue_request(event.request_id, headers=override),
@@ -224,6 +224,9 @@ def scope_headers_to_origin(
     tab.add_handler(cdp.fetch.RequestPaused, on_paused)
     # The handler makes the next send enable Fetch for every URL first; this
     # enable follows on the same socket and narrows it to the target origin.
+    # A websocket reconnect clears the vendor's enabled domains and re-sends
+    # only that bare enable, so every request pauses from then on. That costs
+    # latency only: the handler re-checks the origin and resumes each request.
     tab.send(
         cdp.fetch.enable(
             patterns=[

@@ -14,6 +14,8 @@ logger = get_logger()
 
 
 class CdpTabProtocol(Protocol):
+    # Event handlers run on the CDP listener thread, which also delivers command
+    # replies: a send from a handler must pass ``wait_for_response=False``.
     def send(self, cdp_obj: Any, /, *, wait_for_response: bool = ...) -> Any: ...
 
     def after_response_received(self, handler: Any, /) -> None: ...
