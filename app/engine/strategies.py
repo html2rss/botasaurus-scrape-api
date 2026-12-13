@@ -124,31 +124,59 @@ def _origin_pattern(origin: Origin) -> str:
     return f"{scheme}://{authority}/*"
 
 
-# Fetch.continueRequest refuses these ("Unsafe header", Chromium 14x), and a
-# refused override leaves the request paused until the navigation times out.
+# Mirrors the checks Fetch.continueRequest applies to every header override
+# (content/browser/devtools/protocol/fetch_handler.cc ValidateHeadersForRequest
+# -> net::HttpUtil::IsValidHeaderName/Value and network::IsRequestHeaderSafe in
+# services/network/public/cpp/header_util.cc, Chromium 156.0.8078.114). Chromium
+# refuses the whole override otherwise, leaving the request paused until the
+# navigation times out. The smoke browser-header probe is the canary on bumps.
 _FETCH_UNSAFE_HEADERS = frozenset(
     {
+        "available-dictionary",
         "content-length",
         "cookie2",
         "host",
         "keep-alive",
+        "set-cookie",
         "te",
         "trailer",
         "transfer-encoding",
         "upgrade",
     }
 )
+_METHOD_OVERRIDE_HEADERS = frozenset(
+    {"x-http-method", "x-http-method-override", "x-method-override"}
+)
+_FORBIDDEN_METHODS = frozenset({"connect", "trace", "track"})
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+
+
+def _tokens(value: str) -> list[str]:
+    """Comma-separated values, trimmed and lowercased; empty items skipped."""
+    return [t.lower() for item in value.split(",") if (t := item.strip())]
 
 
 def _fetch_safe(name: str, value: str) -> bool:
     lowered = name.lower()
-    return (
-        _HEADER_NAME.fullmatch(name) is not None
-        and lowered not in _FETCH_UNSAFE_HEADERS
-        and not lowered.startswith("proxy-")
-        and not any(c in value for c in "\0\r\n")
-    )
+    if (
+        _HEADER_NAME.fullmatch(name) is None
+        or any(c in value for c in "\0\r\n")
+        or lowered in _FETCH_UNSAFE_HEADERS
+        or lowered.startswith("proxy-")
+    ):
+        return False
+    tokens = _tokens(value)
+    match lowered:
+        case "accept-encoding":
+            # Malformed values Chromium fails to parse are not re-checked here.
+            codings = {t.split(";", 1)[0].strip() for t in tokens}
+            return not codings & {"dcb", "dcz", "*"}
+        case "connection":
+            return all(t in {"close", "keep-alive"} for t in tokens)
+        case _ if lowered in _METHOD_OVERRIDE_HEADERS:
+            return not set(tokens) & _FORBIDDEN_METHODS
+        case _:
+            return True
 
 
 def scope_headers_to_origin(

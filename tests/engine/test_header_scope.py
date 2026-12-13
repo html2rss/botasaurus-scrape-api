@@ -97,6 +97,64 @@ class BrowserHeaderScopeTests(unittest.TestCase):
                 self.assertEqual(driver.tab.paused_handlers, [])
 
 
+def _kept(name: str, value: str) -> bool:
+    """Whether the browser tier still overrides ``name: value`` on the target."""
+    sent = _driver_for({name: value, "X-Ok": "1"}).tab.pause(TARGET)
+    assert sent is not None and sent["X-Ok"] == "1"
+    return name in sent
+
+
+class ChromiumUnsafeHeaderRuleTests(unittest.TestCase):
+    """One test per rule of Chromium's ``network::IsRequestHeaderSafe``."""
+
+    def test_unsafe_names_are_dropped(self) -> None:
+        for name in (
+            "Content-Length",
+            "Host",
+            "Trailer",
+            "TE",
+            "Upgrade",
+            "Cookie2",
+            "Keep-Alive",
+            "Transfer-Encoding",
+            "Set-Cookie",
+            "Available-Dictionary",
+        ):
+            with self.subTest(name=name):
+                self.assertFalse(_kept(name, "x"))
+
+    def test_accept_encoding_may_not_negotiate_dictionaries_or_wildcards(
+        self,
+    ) -> None:
+        self.assertTrue(_kept("Accept-Encoding", "gzip, br"))
+        for value in ("gzip, dcb", "dcz;q=0.5", "*"):
+            with self.subTest(value=value):
+                self.assertFalse(_kept("Accept-Encoding", value))
+
+    def test_connection_allows_only_close_and_keep_alive(self) -> None:
+        self.assertTrue(_kept("Connection", "close"))
+        self.assertTrue(_kept("Connection", "Keep-Alive, close"))
+        self.assertFalse(_kept("Connection", "upgrade"))
+        self.assertFalse(_kept("Connection", "close, X-Api-Key"))
+
+    def test_proxy_prefixed_names_are_dropped(self) -> None:
+        self.assertFalse(_kept("Proxy-Authorization", "x"))
+        self.assertFalse(_kept("proxy-connection", "x"))
+
+    def test_method_overrides_may_not_name_forbidden_methods(self) -> None:
+        for name in ("X-HTTP-Method", "X-HTTP-Method-Override", "X-Method-Override"):
+            with self.subTest(name=name):
+                self.assertTrue(_kept(name, "PATCH"))
+                self.assertFalse(_kept(name, "trace"))
+                self.assertFalse(_kept(name, "GET, CONNECT"))
+                self.assertFalse(_kept(name, "TRACK"))
+
+    def test_invalid_names_and_values_are_dropped(self) -> None:
+        self.assertFalse(_kept("Bad Name", "x"))
+        self.assertFalse(_kept("X-Split", "a\r\nb"))
+        self.assertFalse(_kept("X-Nul", "a\0b"))
+
+
 def _redirect(url: str, location: str) -> FakeHttpResponse:
     return FakeHttpResponse(
         text="", status_code=302, headers={"Location": location}, url=url
