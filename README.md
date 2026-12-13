@@ -194,8 +194,8 @@ Request options (contract):
 - `block_trackers`: block tracking/ad networks and web fonts to speed up rendering. Default `true`.
 - `wait_for_complete_page_load`: pass page-load wait behavior to driver. Default `true`.
 - `user_agent`: explicit user agent string passed to driver.
-- `headers`: custom HTTP request headers forwarded to request client or browser session.
-- `cookies`: key-value cookies map forwarded to request client or browser session.
+- `headers`: custom HTTP request headers sent only to the origin (scheme, host, port) of `url`. The request client follows redirects hop by hop and drops them on any hop to another origin. The browser adds them only to same-origin requests, so subresources and third-party scripts from other origins, and redirect hops to other origins, never receive them. An `http`→`https` or apex→`www` redirect counts as a different origin. A `User-Agent` header still sets the user agent for every request.
+- `cookies`: key-value cookies map sent only to the host of `url` (including through redirects back to it); cookies the site sets along a redirect chain follow their own domain scope.
 - `window_size`: viewport object `{ "width": 1920, "height": 1080 }` passed to driver.
 - `lang`: browser language passed to driver (for example `en-US`).
 - `timezone`: IANA timezone the browser reports to pages (`Intl`, `Date`, workers), for example `Europe/Berlin`. Set it to the upstream proxy's exit location. It defaults to `SCRAPE_DEFAULT_TIMEZONE`, else UTC. Browser tier only; unknown ids return `422`.
