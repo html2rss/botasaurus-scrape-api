@@ -539,6 +539,32 @@ run_contract_prewarm_off() {
   [[ "$header_test_code" == "200" ]] || fail "Expected header test 200, got ${header_test_code}"
   assert_html_contains "$header_test_body" "VerifiedVal" || fail "Custom header not found in upstream response"
 
+  # Browser tier adds headers through CDP Fetch interception; Chromium refuses an
+  # override it deems unsafe and leaves the request paused, so this probe is the
+  # canary for Chromium bumps.
+  echo "[smoke] Checking browser-tier custom headers reach the target origin"
+  local browser_header_response browser_header_body browser_header_code
+  browser_header_response="$(http_post "/scrape" '{"url":"https://httpbingo.org/headers","execution_mode":"browser","navigation_mode":"get","headless":true,"headers":{"X-Smoke-Browser":"BrowserVal"}}')"
+  browser_header_body="$(echo "$browser_header_response" | sed '$d')"
+  browser_header_code="$(echo "$browser_header_response" | tail -n1)"
+  [[ "$browser_header_code" == "200" ]] || fail "Expected browser header test 200, got ${browser_header_code}"
+  assert_json_key_equals "$browser_header_body" "diagnostics.execution_tier" "browser_driver" || fail "Expected execution_tier=browser_driver for browser header test"
+  assert_html_contains "$browser_header_body" "BrowserVal" || fail "Custom header not found in browser-tier upstream response"
+
+  local mode scope_response scope_body scope_code
+  for mode in browser request; do
+    echo "[smoke] Checking ${mode}-tier custom headers stay off a cross-origin redirect"
+    scope_response="$(http_post "/scrape" "{\"url\":\"https://postman-echo.com/redirect-to?url=https%3A%2F%2Fhttpbingo.org%2Fheaders\",\"execution_mode\":\"${mode}\",\"navigation_mode\":\"get\",\"headless\":true,\"headers\":{\"X-Smoke-Scope\":\"MustNotLeak\"}}")"
+    scope_body="$(echo "$scope_response" | sed '$d')"
+    scope_code="$(echo "$scope_response" | tail -n1)"
+    [[ "$scope_code" == "200" ]] || fail "Expected ${mode} cross-origin redirect 200, got ${scope_code}"
+    assert_json_key_equals "$scope_body" "final_url" "https://httpbingo.org/headers" || fail "Expected ${mode} redirect to land on httpbingo"
+    assert_html_contains "$scope_body" "User-Agent" || fail "${mode} redirect target did not echo request headers"
+    if assert_html_contains "$scope_body" "MustNotLeak"; then
+      fail "${mode} tier forwarded custom header across origins"
+    fi
+  done
+
   echo "[smoke] Checking scroll parameter"
   local scroll_response scroll_body scroll_code
   scroll_response="$(http_post "/scrape" '{"url":"https://example.com","scroll":true,"headless":true}')"
