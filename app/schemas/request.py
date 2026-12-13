@@ -115,7 +115,11 @@ class ScrapeRequest(BaseModel):
     )
     headers: dict[str, str] | None = Field(
         default=None,
-        description="Extra HTTP headers forwarded to the request client or browser session.",
+        description=(
+            "Extra HTTP headers sent only to the origin (scheme, host, port) of "
+            "`url`: subresources and redirect hops to another origin never "
+            "receive them."
+        ),
         examples=[{"Accept-Language": "en-US,en;q=0.9"}],
     )
     cookies: dict[str, str] | None = Field(

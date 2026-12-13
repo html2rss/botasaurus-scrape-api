@@ -12,6 +12,10 @@ class LoadingFinished:
 
     def __init__(self, *, request_id: RequestId) -> None: ...
 
+class Request:
+    url: str
+    headers: dict[str, str]
+
 class NetworkResponse:
     url: str
     status: int

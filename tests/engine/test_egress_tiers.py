@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import patch
 
 from app.config import get_settings
@@ -55,6 +55,29 @@ class _PlainHttpRedirectRequest:
         return None
 
 
+class _LaterHopToMetadataRequest:
+    """First hop redirects on-site; the second hop is refused by the egress proxy."""
+
+    hops: ClassVar[list[str]] = []
+
+    def get(
+        self, url: str, /, *, proxies: dict[str, str], **_kwargs: object
+    ) -> FakeHttpResponse:
+        type(self).hops.append(url)
+        if len(type(self).hops) == 1:
+            return FakeHttpResponse(
+                text="",
+                status_code=302,
+                headers={"Location": "/next"},
+                url=url,
+            )
+        reply = _connect_via(proxies["https"], "169.254.169.254:80")
+        raise RuntimeError(f"Proxy responded with non 200 code: {reply[:12]!r}")
+
+    def close(self) -> None:
+        return None
+
+
 class _RecordingTab(FakeDriverTab):
     def __init__(self) -> None:
         self.handlers: dict[str, Callable[..., None]] = {}
@@ -62,7 +85,8 @@ class _RecordingTab(FakeDriverTab):
     def add_handler(self, event_type: type[Any], handler: Any, /) -> None:
         self.handlers[event_type.__name__] = handler
 
-    def send(self, cdp_obj: Any) -> Any:
+    def send(self, cdp_obj: Any, /, *, wait_for_response: bool = True) -> Any:
+        del wait_for_response
         if next(cdp_obj).get("method") != "Page.getFrameTree":
             return None
         try:
@@ -197,6 +221,17 @@ class EgressTierTests(unittest.TestCase):
                 assert isinstance(result, ScrapeError)
                 self.assertEqual(result.error_category, ErrorCategory.VALIDATION)
                 self.assertIn("169.254.169.254", result.error)
+
+    def test_request_tier_block_on_a_later_hop_is_ssrf(self) -> None:
+        _LaterHopToMetadataRequest.hops = []
+        result = _run({"execution_mode": "request"}, Request=_LaterHopToMetadataRequest)
+        assert isinstance(result, ScrapeError)
+        self.assertEqual(result.error_category, ErrorCategory.VALIDATION)
+        self.assertIn("169.254.169.254", result.error)
+        self.assertEqual(
+            _LaterHopToMetadataRequest.hops,
+            ["https://example.com/", "https://example.com/next"],
+        )
 
     def test_browser_main_frame_redirect_to_private_ip_is_ssrf(self) -> None:
         _ProxyAwareDriver.redirect_to = "127.0.0.1:4010"

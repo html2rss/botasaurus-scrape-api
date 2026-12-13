@@ -2,6 +2,29 @@ import ipaddress
 import unittest
 
 from app.security import UrlGuard
+from app.security.url_guard import url_origin
+
+
+class UrlOriginTests(unittest.TestCase):
+    def test_http_and_https_origins_use_the_effective_port(self) -> None:
+        self.assertEqual(
+            url_origin("https://Example.com/a"), ("https", "example.com", 443)
+        )
+        self.assertEqual(
+            url_origin("http://example.com:8080/"), ("http", "example.com", 8080)
+        )
+        self.assertEqual(
+            url_origin("http://example.com:0/"), ("http", "example.com", 0)
+        )
+
+    def test_other_schemes_have_no_origin(self) -> None:
+        for url in (
+            "ftp://example.com:21/",
+            "ws://example.com:80/",
+            "data:text/plain,x",
+        ):
+            with self.subTest(url=url):
+                self.assertIsNone(url_origin(url))
 
 
 class UrlGuardUnitTests(unittest.TestCase):

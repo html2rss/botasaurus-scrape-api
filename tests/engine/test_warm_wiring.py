@@ -149,8 +149,11 @@ class WarmWiringTests(unittest.TestCase):
         self.assertEqual(len(cookie_batch), 1)
         self.assertEqual(cookie_batch[0]["name"], "b")
         self.assertEqual(cookie_batch[0]["value"], "2")
-        self.assertEqual(len(warm_driver.state.headers), 1)
-        self.assertEqual(warm_driver.state.headers[0]["X-Test"], "second")
+        self.assertEqual(warm_driver.state.fetch_patterns, [["https://example.com/*"]])
+        sent = warm_driver.tab.pause("https://example.com/")
+        self.assertIsNotNone(sent)
+        assert sent is not None
+        self.assertEqual(sent["X-Test"], "second")
         pool.shutdown()
 
     def test_warm_miss_uses_cold_driver(self) -> None:

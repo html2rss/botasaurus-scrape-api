@@ -472,7 +472,7 @@ class ScraperEngineUnitTests(unittest.TestCase):
                 patch("botasaurus.request.Request", FakeRequest),
                 patch(
                     "app.engine.request_tier.remaining_total_seconds",
-                    side_effect=[30, MIN_ESCALATE_REMAINING_SECONDS - 1],
+                    side_effect=[30, 30, MIN_ESCALATE_REMAINING_SECONDS - 1],
                 ),
                 patch("botasaurus.browser.Driver") as mock_driver,
             ):

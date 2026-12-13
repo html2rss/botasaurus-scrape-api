@@ -24,8 +24,8 @@ class FakeDriverTab:
     def block_urls(self, urls: list[str]) -> None:
         del urls
 
-    def send(self, cdp_obj: Any) -> Any:
-        del cdp_obj
+    def send(self, cdp_obj: Any, /, *, wait_for_response: bool = True) -> Any:
+        del cdp_obj, wait_for_response
 
     def after_response_received(self, handler: Any, /) -> None:
         del handler
@@ -84,7 +84,7 @@ def _empty_cookie_batches() -> list[list[dict[str, str]]]:
     return []
 
 
-def _empty_header_batches() -> list[dict[str, str]]:
+def _empty_fetch_patterns() -> list[list[str]]:
     return []
 
 
@@ -95,18 +95,68 @@ def _empty_navigation() -> list[str]:
 @dataclass(slots=True)
 class DriverConfigureState:
     cookies: list[list[dict[str, str]]] = field(default_factory=_empty_cookie_batches)
-    headers: list[dict[str, str]] = field(default_factory=_empty_header_batches)
+    fetch_patterns: list[list[str]] = field(default_factory=_empty_fetch_patterns)
     navigation: list[str] = field(default_factory=_empty_navigation)
 
 
 class InstrumentedDriverTab(FakeDriverTab):
+    """Records Fetch interception and replays paused requests through it."""
+
     def __init__(self, state: DriverConfigureState) -> None:
         self.state = state
+        self.paused_handlers: list[Callable[[Any], None]] = []
+        self._continued: list[dict[str, Any]] = []
 
-    def send(self, cdp_obj: Any) -> Any:
+    def send(self, cdp_obj: Any, /, *, wait_for_response: bool = True) -> Any:
         command = next(cdp_obj)
-        if command["method"] == "Network.setExtraHTTPHeaders":
-            self.state.headers.append(dict(command["params"]["headers"]))
+        match command["method"]:
+            case "Fetch.enable":
+                patterns = command["params"].get("patterns", [])
+                self.state.fetch_patterns.append([p["urlPattern"] for p in patterns])
+            case "Fetch.continueRequest":
+                assert not wait_for_response, "continueRequest must not block"
+                self._continued.append(command["params"])
+            case _:
+                pass
+
+    def add_handler(self, event_type: type[Any], handler: Any, /) -> None:
+        from botasaurus_driver import cdp
+
+        if event_type is cdp.fetch.RequestPaused:
+            self.paused_handlers.append(handler)
+
+    def pause(
+        self, url: str, headers: dict[str, str] | None = None
+    ) -> dict[str, str] | None:
+        """Fire ``Fetch.requestPaused`` for ``url``; return the override headers.
+
+        ``None`` means the request was continued unmodified.
+        """
+        from botasaurus_driver import cdp
+
+        event = cdp.fetch.RequestPaused.from_json(
+            {
+                "requestId": f"r{len(self._continued)}",
+                "request": {
+                    "url": url,
+                    "method": "GET",
+                    "headers": headers or {},
+                    "initialPriority": "High",
+                    "referrerPolicy": "no-referrer",
+                },
+                "frameId": "F",
+                "resourceType": "Document",
+            }
+        )
+        continued = len(self._continued)
+        for handler in self.paused_handlers:
+            handler(event)
+        assert len(self._continued) == continued + 1, "paused request never resumed"
+        params = self._continued[-1]
+        override = cast(list[dict[str, str]] | None, params.get("headers"))
+        if override is None:
+            return None
+        return {entry["name"]: entry["value"] for entry in override}
 
 
 class TrackingDriver(FakeDriver):
@@ -116,7 +166,8 @@ class TrackingDriver(FakeDriver):
     def __init__(self, *args: object, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.state = DriverConfigureState()
-        self._tab = InstrumentedDriverTab(self.state)
+        self.tab = InstrumentedDriverTab(self.state)
+        self._tab = self.tab
         self.closed = False
         self.build_thread = threading.current_thread()
         type(self).instances.append(self)
@@ -182,7 +233,7 @@ class FakeHttpResponse:
         *,
         text: str,
         status_code: int,
-        headers: dict[str, str],
+        headers: dict[str, str | list[str]],
         url: str,
     ) -> None:
         self.text = text
@@ -202,12 +253,34 @@ class FakeRequest:
         return None
 
 
+class RoutedFakeRequest:
+    """Request substitute answering per URL and recording every hop's kwargs."""
+
+    routes: ClassVar[dict[str, FakeHttpResponse]] = {}
+    calls: ClassVar[list[tuple[str, dict[str, Any]]]] = []
+
+    def get(self, url: str, /, **kwargs: Any) -> FakeHttpResponse:
+        type(self).calls.append((url, kwargs))
+        return type(self).routes[url]
+
+    def close(self) -> None:
+        return None
+
+
+def routed_request_cls(
+    routes: dict[str, FakeHttpResponse],
+) -> type[RoutedFakeRequest]:
+    calls: list[tuple[str, dict[str, Any]]] = []
+    attrs = {"routes": routes, "calls": calls}
+    return type("RoutedRequest", (RoutedFakeRequest,), attrs)
+
+
 def fake_request_cls(
     *,
     html: str = "<html>ok</html>",
     url: str = "https://example.com/",
     status_code: int = 200,
-    headers: dict[str, str] | None = None,
+    headers: dict[str, str | list[str]] | None = None,
 ) -> type[FakeRequest]:
     """Build a patchable botasaurus Request substitute returning one canned response."""
     response = FakeHttpResponse(
@@ -261,7 +334,8 @@ class FakeTab:
         self.finished_handler: Callable[..., None] | None = None
         self.request_handler: Callable[..., None] | None = None
 
-    def send(self, cdp_obj: Any) -> Any:
+    def send(self, cdp_obj: Any, /, *, wait_for_response: bool = True) -> Any:
+        del wait_for_response
         cmd = next(cdp_obj)
         method = cmd.get("method")
         if method == "Network.enable":
