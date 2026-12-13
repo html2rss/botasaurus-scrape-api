@@ -1,8 +1,10 @@
 """Anti-detect HTTP request execution tier."""
 
 import logging
+import urllib.request
+from http.cookiejar import CookieJar
 from typing import TYPE_CHECKING
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from app.config import Settings
 from app.engine.budget import (
@@ -19,11 +21,72 @@ from app.schemas.enums import ErrorCategory, ExecutionMode, ExecutionTier, Timeo
 from app.schemas.request import ScrapeRequest
 from app.schemas.response import ScrapeError, ScrapeSuccess, validation_error
 from app.security.egress_proxy import EgressListener
+from app.security.url_guard import url_origin
 
 logger = get_logger()
 
 if TYPE_CHECKING:
-    from botasaurus.request import HttpResponse
+    from botasaurus.request import HttpResponse, Request
+
+_MAX_REDIRECTS = 10
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
+def _location(resp: HttpResponse) -> str | None:
+    if resp.status_code not in _REDIRECT_STATUSES:
+        return None
+    return next(
+        (str(v) for k, v in (resp.headers or {}).items() if k.lower() == "location"),
+        None,
+    )
+
+
+def _fetch(
+    req: Request,
+    payload: ScrapeRequest,
+    proxies: dict[str, str],
+    settings: Settings,
+    started_monotonic: float,
+) -> tuple[HttpResponse, CookieJar]:
+    """GET the target, following redirects hop by hop.
+
+    ``payload.headers`` reach only the target origin and ``payload.cookies``
+    only the target host; cookies set along the chain follow their own scope.
+    """
+    target_url = str(payload.url)
+    origin = url_origin(target_url)
+    host = urlparse(target_url).hostname
+    jar = CookieJar()
+    url = target_url
+    for _ in range(_MAX_REDIRECTS + 1):
+        remaining = remaining_total_seconds(settings, started_monotonic)
+        if remaining <= 0:
+            raise TimeoutError("request tier budget exhausted during redirects")
+        headers = dict(payload.headers or {}) if url_origin(url) == origin else {}
+        probe = urllib.request.Request(url)
+        jar.add_cookie_header(probe)
+        if earned := probe.get_header("Cookie"):
+            prior = [
+                headers.pop(k) for k in [k for k in headers if k.lower() == "cookie"]
+            ]
+            headers["Cookie"] = "; ".join([*prior, earned])
+        resp = req.get(
+            url,
+            headers=headers or None,
+            cookies=payload.cookies if urlparse(url).hostname == host else None,
+            user_agent=payload.effective_user_agent,
+            proxies=proxies,
+            timeout=remaining,
+            browser="chrome",
+            allow_redirects=False,
+        )
+        for cookie in resp.cookies:
+            jar.set_cookie(cookie)
+        location = _location(resp)
+        if location is None:
+            return resp, jar
+        url = urljoin(resp.url or url, location)
+    raise RuntimeError(f"Exceeded {_MAX_REDIRECTS} redirects")
 
 
 def _redirect_chain_block(
@@ -73,27 +136,16 @@ def run_request_tier(
         execution_tier=ExecutionTier.HTTP_REQUEST,
     )
 
-    req_headers = dict(payload.headers) if payload.headers else {}
     # Every hop (redirects included) goes through a per-call egress listener
     # that pins DNS and refuses blocked addresses; payload.proxy is its upstream.
     listener = EgressListener(payload.proxy)
     proxies = {"http": listener.url, "https": listener.url}
 
     req: Request | None = None
-    resp: HttpResponse | None = None
     try:
         req = Request()
         try:
-            resp = req.get(
-                target_url,
-                headers=req_headers if req_headers else None,
-                cookies=payload.cookies,
-                user_agent=payload.effective_user_agent,
-                proxies=proxies,
-                timeout=remaining_budget,
-                browser="chrome",
-                allow_redirects=True,
-            )
+            resp, jar = _fetch(req, payload, proxies, settings, started_monotonic)
         except Exception:
             if (
                 blocked := _redirect_chain_block(listener, target_url, request_id)
@@ -198,7 +250,7 @@ def run_request_tier(
             render_ms=render_ms,
             execution_tier=ExecutionTier.HTTP_REQUEST,
             assessment=assessment,
-            cookies=jar_cookies(resp.cookies, target_url, final_url),
+            cookies=jar_cookies(jar, target_url, final_url),
         )
     finally:
         listener.close()

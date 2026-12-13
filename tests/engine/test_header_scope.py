@@ -1,0 +1,160 @@
+"""Extra request headers reach only the origin of the requested URL."""
+
+import tempfile
+import unittest
+from http.cookiejar import Cookie
+from pathlib import Path
+from typing import cast
+from unittest.mock import patch
+
+from app.config import get_settings
+from app.engine import ScraperEngine
+from app.engine.driver_protocol import DriverProtocol
+from app.engine.strategies import configure_driver
+from app.schemas.response import ScrapeSuccess
+from tests.support.factories import scrape_request
+from tests.support.fakes import (
+    FakeHttpResponse,
+    InstrumentedDriver,
+    RoutedFakeRequest,
+    routed_request_cls,
+)
+
+TARGET = "https://example.com/feed"
+HEADERS = {"X-Api-Key": "secret", "Accept-Language": "en"}
+
+
+def _driver_for(
+    headers: dict[str, str] | None, target: str = TARGET
+) -> InstrumentedDriver:
+    driver = InstrumentedDriver()
+    payload = scrape_request(url=target, headers=headers)
+    configure_driver(cast(DriverProtocol, driver), payload, target)
+    return driver
+
+
+class BrowserHeaderScopeTests(unittest.TestCase):
+    def test_same_origin_request_gets_headers_merged_case_insensitively(self) -> None:
+        driver = _driver_for(HEADERS)
+
+        sent = driver.tab.pause(
+            "https://example.com/api/items?page=2",
+            {"accept-language": "fr", "Accept": "*/*"},
+        )
+
+        self.assertEqual(
+            sent,
+            {"Accept": "*/*", "X-Api-Key": "secret", "Accept-Language": "en"},
+        )
+
+    def test_interception_is_limited_to_the_target_origin(self) -> None:
+        self.assertEqual(
+            _driver_for(HEADERS).state.fetch_patterns, [["https://example.com/*"]]
+        )
+        self.assertEqual(
+            _driver_for(HEADERS, "http://example.com:8080/x").state.fetch_patterns,
+            [["http://example.com:8080/*"]],
+        )
+
+    def test_cross_origin_subresource_is_continued_without_headers(self) -> None:
+        driver = _driver_for(HEADERS)
+
+        self.assertIsNone(driver.tab.pause("https://cdn.tracker.test/app.js"))
+        self.assertIsNone(driver.tab.pause("https://example.com.evil.test/"))
+
+    def test_cross_origin_redirect_hop_is_continued_without_headers(self) -> None:
+        driver = _driver_for(HEADERS)
+
+        for hop in (
+            "https://www.example.com/feed",
+            "http://example.com/feed",
+            "https://example.com:8443/feed",
+        ):
+            with self.subTest(hop=hop):
+                self.assertIsNone(driver.tab.pause(hop))
+
+    def test_no_interception_without_headers(self) -> None:
+        no_headers: tuple[dict[str, str] | None, ...] = (None, {})
+        for headers in no_headers:
+            with self.subTest(headers=headers):
+                driver = _driver_for(headers)
+                self.assertEqual(driver.state.fetch_patterns, [])
+                self.assertEqual(driver.tab.paused_handlers, [])
+
+
+def _redirect(url: str, location: str) -> FakeHttpResponse:
+    return FakeHttpResponse(
+        text="", status_code=302, headers={"Location": location}, url=url
+    )
+
+
+def _page(url: str) -> FakeHttpResponse:
+    return FakeHttpResponse(
+        text="<html><body><h1>Example Domain</h1></body></html>",
+        status_code=200,
+        headers={"content-type": "text/html"},
+        url=url,
+    )
+
+
+def _cookie(name: str, value: str, domain: str) -> Cookie:
+    return Cookie(
+        0, name, value, None, False, domain, True, True, "/", True,
+        False, None, False, None, None, {},
+    )  # fmt: skip
+
+
+class RequestTierHeaderScopeTests(unittest.TestCase):
+    def _execute(
+        self, request_cls: type[RoutedFakeRequest], **fields: object
+    ) -> ScrapeSuccess:
+        payload = scrape_request(url=TARGET, execution_mode="request", **fields)
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = ScraperEngine(settings=get_settings(), runtime_root=Path(tmp))
+            with patch("botasaurus.request.Request", request_cls):
+                result = engine.execute(payload)
+        self.assertIsInstance(result, ScrapeSuccess)
+        assert isinstance(result, ScrapeSuccess)
+        return result
+
+    def test_headers_follow_same_origin_hops_only(self) -> None:
+        first = _redirect(TARGET, "/moved")
+        first.cookies.set_cookie(_cookie("earned", "1", ".example.com"))
+        request_cls = routed_request_cls(
+            {
+                TARGET: first,
+                "https://example.com/moved": _redirect(
+                    "https://example.com/moved", "https://www.example.com/feed"
+                ),
+                "https://www.example.com/feed": _page("https://www.example.com/feed"),
+            }
+        )
+
+        result = self._execute(request_cls, headers=HEADERS, cookies={"sid": "abc"})
+
+        self.assertEqual(result.final_url, "https://www.example.com/feed")
+        hops = {url: kwargs for url, kwargs in request_cls.calls}
+        self.assertEqual(
+            list(hops),
+            [TARGET, "https://example.com/moved", "https://www.example.com/feed"],
+        )
+        for url in (TARGET, "https://example.com/moved"):
+            self.assertEqual(hops[url]["cookies"], {"sid": "abc"})
+            self.assertEqual(hops[url]["headers"]["X-Api-Key"], "secret")
+            self.assertFalse(hops[url]["allow_redirects"])
+        off_origin = hops["https://www.example.com/feed"]
+        self.assertIsNone(off_origin["cookies"])
+        self.assertEqual(off_origin["headers"], {"Cookie": "earned=1"})
+        self.assertEqual(result.cookies, {"earned": "1"})
+
+    def test_no_headers_sent_when_none_requested(self) -> None:
+        request_cls = routed_request_cls({TARGET: _page(TARGET)})
+
+        self._execute(request_cls)
+
+        ((_, kwargs),) = request_cls.calls
+        self.assertIsNone(kwargs["headers"])
+
+
+if __name__ == "__main__":
+    unittest.main()

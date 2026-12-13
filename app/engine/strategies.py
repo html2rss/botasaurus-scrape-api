@@ -3,7 +3,7 @@
 import logging
 from urllib.parse import urlparse
 
-from app.engine.driver_protocol import DriverProtocol, resolve_cdp_tab
+from app.engine.driver_protocol import DriverProtocol, TabProtocol, resolve_cdp_tab
 from app.infra.detector import (
     UNREADABLE_SURFACE,
     ChallengeAssessment,
@@ -14,6 +14,7 @@ from app.logging_config import get_logger, log_event
 from app.schemas.enums import NavigationMode
 from app.schemas.request import ScrapeRequest
 from app.schemas.response import XhrResponse
+from app.security.url_guard import Origin, url_origin
 
 logger = get_logger()
 
@@ -95,11 +96,7 @@ def configure_driver(
         if payload.block_trackers:
             tab.block_urls(TRACKER_URL_PATTERNS)
         if payload.headers:
-            from botasaurus_driver import cdp
-
-            tab.send(
-                cdp.network.set_extra_http_headers(cdp.network.Headers(payload.headers))
-            )
+            scope_headers_to_origin(tab, target_url, payload.headers)
 
     for name, value in (payload.cookies or {}).items():
         try:
@@ -116,6 +113,66 @@ def configure_driver(
                 name=name,
                 error=str(exc),
             )
+
+
+def _origin_pattern(origin: Origin) -> str:
+    scheme, host, port = origin
+    authority = f"[{host}]" if ":" in host else host
+    if port != {"http": 80, "https": 443}.get(scheme):
+        authority = f"{authority}:{port}"
+    return f"{scheme}://{authority}/*"
+
+
+def scope_headers_to_origin(
+    tab: TabProtocol, target_url: str, headers: dict[str, str]
+) -> None:
+    """Add ``headers`` only to requests for the origin of ``target_url``.
+
+    Fetch pauses just the requests matching the origin pattern; the handler
+    re-checks the exact origin and always resumes the request. Overrides do not
+    carry over to redirect hops, so a cross-origin hop goes out without them.
+    """
+    from botasaurus_driver import cdp
+
+    origin = url_origin(target_url)
+    if origin is None:
+        return
+    names = {name.lower() for name in headers}
+
+    def on_paused(event: cdp.fetch.RequestPaused) -> None:
+        override: list[cdp.fetch.HeaderEntry] | None = None
+        try:
+            if url_origin(event.request.url) == origin:
+                merged = {
+                    name: str(value)
+                    for name, value in event.request.headers.items()
+                    if name.lower() not in names
+                } | headers
+                override = [
+                    cdp.fetch.HeaderEntry(name=name, value=value)
+                    for name, value in merged.items()
+                ]
+        except Exception as exc:
+            logger.debug("scoped_headers_failed error=%s", exc)
+        # Runs on the CDP listener thread: waiting for the reply would deadlock.
+        tab.send(
+            cdp.fetch.continue_request(event.request_id, headers=override),
+            wait_for_response=False,
+        )
+
+    tab.add_handler(cdp.fetch.RequestPaused, on_paused)
+    # The handler makes the next send enable Fetch for every URL first; this
+    # enable follows on the same socket and narrows it to the target origin.
+    tab.send(
+        cdp.fetch.enable(
+            patterns=[
+                cdp.fetch.RequestPattern(
+                    url_pattern=_origin_pattern(origin),
+                    request_stage=cdp.fetch.RequestStage.REQUEST,
+                )
+            ]
+        )
+    )
 
 
 def _mid_wait_challenge(driver: DriverProtocol) -> ChallengeAssessment | None:

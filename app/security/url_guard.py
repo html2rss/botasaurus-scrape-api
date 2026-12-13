@@ -4,7 +4,7 @@ import ipaddress
 import socket
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 _NAT64_WELL_KNOWN_PREFIX = ipaddress.ip_network("64:ff9b::/96")
 # Not globally routable, yet missed by the stdlib ``is_*`` flags.
@@ -22,6 +22,8 @@ _EXTRA_BLOCKED_NETWORKS = (
 _BLOCKED_HOSTNAMES = frozenset({"localhost", "metadata.google.internal"})
 
 type IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+# (scheme, host, port): the scope of caller-supplied request headers.
+type Origin = tuple[str, str, int]
 type Resolver = Callable[[str, int | None], Sequence[str]]
 
 
@@ -29,6 +31,22 @@ def system_resolve(host: str, port: int | None) -> list[str]:
     """Resolve every address for ``host``; raises ``socket.gaierror``."""
     infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     return [str(info[4][0]) for info in infos if info[4]]
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def url_origin(url: str) -> Origin | None:
+    """``(scheme, host, port)`` of an http(s) URL; ``None`` when it has none."""
+    try:
+        parts = urlsplit(url)
+        scheme = parts.scheme.lower()
+        port = parts.port or _DEFAULT_PORTS.get(scheme)
+    except ValueError:
+        return None
+    if port is None or not parts.hostname:
+        return None
+    return scheme, parts.hostname, port
 
 
 @dataclass(frozen=True, slots=True)

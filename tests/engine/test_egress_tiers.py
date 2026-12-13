@@ -62,7 +62,8 @@ class _RecordingTab(FakeDriverTab):
     def add_handler(self, event_type: type[Any], handler: Any, /) -> None:
         self.handlers[event_type.__name__] = handler
 
-    def send(self, cdp_obj: Any) -> Any:
+    def send(self, cdp_obj: Any, /, *, wait_for_response: bool = True) -> Any:
+        del wait_for_response
         if next(cdp_obj).get("method") != "Page.getFrameTree":
             return None
         try:
