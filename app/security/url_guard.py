@@ -41,10 +41,10 @@ def url_origin(url: str) -> Origin | None:
     try:
         parts = urlsplit(url)
         scheme = parts.scheme.lower()
-        port = parts.port or DEFAULT_PORTS.get(scheme)
+        if scheme not in DEFAULT_PORTS or not parts.hostname:
+            return None
+        port = parts.port if parts.port is not None else DEFAULT_PORTS[scheme]
     except ValueError:
-        return None
-    if port is None or not parts.hostname:
         return None
     return scheme, parts.hostname, port
 

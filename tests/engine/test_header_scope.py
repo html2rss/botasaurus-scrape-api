@@ -222,7 +222,7 @@ class RequestTierHeaderScopeTests(unittest.TestCase):
 
     def test_redirect_to_non_http_scheme_is_not_followed(self) -> None:
         request_cls = routed_request_cls(
-            {TARGET: _redirect(TARGET, "ftp://example.com/")}
+            {TARGET: _redirect(TARGET, "ftp://example.com:21/")}
         )
         payload = scrape_request(url=TARGET, execution_mode="request")
         with tempfile.TemporaryDirectory() as tmp:
