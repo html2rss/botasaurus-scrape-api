@@ -32,6 +32,10 @@ class TabProtocol(CdpTabProtocol, Protocol):
     def block_urls(self, urls: list[str]) -> None: ...
 
 
+class BrowserProtocol(Protocol):
+    targets: list[Any]
+
+
 class DriverRequestResponseProtocol(Protocol):
     status_code: int | None
     headers: dict[str, str] | object | None
@@ -72,19 +76,35 @@ class DriverProtocol(Protocol):
     @property
     def _tab(self) -> TabProtocol: ...
 
+    # Instance attribute set in ``Driver.__init__`` (checked in test_driver_contract).
+    _browser: BrowserProtocol
+
 
 _STOPITERATION_RUNTIME = "StopIteration interacts badly with generators"
 
 
 def resolve_cdp_tab(driver: DriverProtocol) -> TabProtocol | None:
-    """Return ``driver._tab``, or ``None`` when the browser has no page yet.
+    """Return the driver's real page ``Tab``, or ``None`` when there is none yet.
 
     Botasaurus exposes ``_tab`` as a property that calls ``get_first_tab()``.
     An empty browser raises ``StopIteration``; a generator boundary turns that
     into ``RuntimeError``. Both are treated as no tab.
+
+    ``Browser.update_targets`` can register a page as a bare ``Connection``
+    (no CDP event API) before ``TargetCreated`` adds its ``Tab``, and
+    ``get_first_tab`` returns the first. Only a ``Tab`` is returned; the real
+    one is found among ``browser.targets`` or the result is ``None``.
     """
+    from botasaurus_driver.core.connection import Connection
+    from botasaurus_driver.core.tab import Tab
+
     try:
         tab = driver._tab  # pyright: ignore[reportPrivateUsage]
+        if not isinstance(tab, Connection) or isinstance(tab, Tab):
+            return tab
+        for target in driver._browser.targets:  # pyright: ignore[reportPrivateUsage]
+            if isinstance(target, Tab) and target.target.type_ == "page":
+                return target
     except StopIteration as exc:
         logger.debug("driver_tab_unavailable error=%s", exc)
         return None
@@ -93,7 +113,8 @@ def resolve_cdp_tab(driver: DriverProtocol) -> TabProtocol | None:
             raise
         logger.debug("driver_tab_unavailable error=%s", exc)
         return None
-    return tab
+    logger.debug("driver_tab_unavailable error=no Tab among page targets")
+    return None
 
 
 def close_driver(driver: DriverProtocol) -> None:

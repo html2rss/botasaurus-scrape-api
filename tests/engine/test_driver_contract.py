@@ -14,8 +14,11 @@ Connection = import_module("botasaurus_driver.core.connection").Connection
 
 class DriverContractTests(unittest.TestCase):
     def test_driver_protocol_members_exist_on_vendor_driver(self) -> None:
+        init_source = inspect.getsource(Driver.__init__)
         missing = [
-            m for m in get_protocol_members(DriverProtocol) if not hasattr(Driver, m)
+            m
+            for m in get_protocol_members(DriverProtocol)
+            if not hasattr(Driver, m) and f"self.{m}" not in init_source
         ]
         self.assertEqual(missing, [])
 
