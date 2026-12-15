@@ -45,6 +45,11 @@ RUN camoucat fetch \
     && [[ "$dirs" == *"-${sha8}" ]] \
     && chmod -R a+rX /opt/cache
 
+# Camoucat writes one fontconfig file per identity OS into the cache at launch; bake all
+# three so the read-only runtime never needs to write there.
+RUN python -W ignore -c "from camoucat import launch_options; [launch_options(os=o, headless=True) for o in ('windows', 'macos', 'linux')]" \
+    && chmod -R a+rX /opt/cache
+
 COPY render_contract /app/render_contract
 COPY engines/camoufox/sidecar /app/sidecar
 
