@@ -15,8 +15,8 @@ python3 scripts/bench_scrape.py --header-probe --url https://www.who.int/news   
   (`SCRAPE_PREWARM=true`; the pool fills after the first browser scrape, so `warm_hit` counts show how
   much of the run was warm). Nothing is discarded; round 1 of `cold` is the cold-start cost.
 - Numbers come from the container's `scrape_finished` JSON logs: p50/p95 of `duration_ms` and each phase
-  (a phase absent from an event counts as 0), per host and overall, plus outcome, tier and `warm_hit` counts.
-  Per-host p95 over 3 samples is the max; compare overall and p50 first.
+  over the events that logged the phase (`n_present` says how many; `-` means none), per host and overall, plus outcome, tier and `warm_hit` counts.
+  Per-host p95 prints `-` below n=20; compare overall and p50 first. A warning prints when logged events are fewer than requests.
 - Local egress differs from production, so challenge outcomes and absolute times will not match
   production. Compare before and after on the same machine, back to back, and rerun when the two differ
   by less than the run-to-run spread.

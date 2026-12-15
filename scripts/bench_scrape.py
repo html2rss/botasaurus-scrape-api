@@ -7,6 +7,8 @@ Default mode times the in-process app. ``--replay`` runs the built image over
 
 import argparse
 import json
+import os
+import socket
 import statistics
 import subprocess
 import sys
@@ -77,17 +79,23 @@ def parse_scrape_finished(lines: Iterable[str]) -> Iterator[dict]:
             yield event
 
 
-def phase_stats(events: list[dict], field: str) -> dict[str, float]:
-    """p50/p95 of ``field``; a phase absent from an event took no time there."""
-    values = [float(e.get(field) or 0) for e in events]
-    return {"p50": percentile(values, 50), "p95": percentile(values, 95)}
+def phase_stats(events: list[dict], field: str) -> dict[str, float | int | None]:
+    """p50/p95 over events that logged ``field``; ``n_present`` says how many did."""
+    values = [float(e[field]) for e in events if e.get(field) is not None]
+    return {
+        "n_present": len(values),
+        "p50": percentile(values, 50) if values else None,
+        "p95": percentile(values, 95) if values else None,
+    }
 
 
 def summarize(events: list[dict]) -> dict:
     """Overall and per-host p50/p95 per phase, plus outcome/tier/warm_hit counts."""
 
     def block(group: list[dict]) -> dict:
-        counts = defaultdict(lambda: defaultdict(int))
+        counts: dict[str, dict[str, int]] = {
+            k: defaultdict(int) for k in ("outcomes", "tiers", "warm_hit")
+        }
         for e in group:
             counts["outcomes"][str(e.get("outcome"))] += 1
             counts["tiers"][str(e.get("tier"))] += 1
@@ -105,6 +113,16 @@ def summarize(events: list[dict]) -> dict:
         "overall": block(events),
         "hosts": {h: block(g) for h, g in sorted(by_host.items())},
     }
+
+
+MIN_N_FOR_HOST_P95 = 20
+
+
+def _cell(stat: dict, n: int, *, p95: bool) -> str:
+    if not stat["n_present"]:
+        return f"{'-':>13}"
+    high = f"{stat['p95']:<6.0f}" if p95 or n >= MIN_N_FOR_HOST_P95 else f"{'-':<6}"
+    return f"{stat['p50']:>6.0f}/{high}"
 
 
 def format_table(label: str, summary: dict) -> str:
@@ -125,9 +143,17 @@ def format_table(label: str, summary: dict) -> str:
     rows = [head, f"{'':<32}" + " ".join(f"{'p50/p95':>13}" for _ in short)]
     entries = [("OVERALL", summary["overall"]), *summary["hosts"].items()]
     for name, b in entries:
-        cells = " ".join(f"{b[c]['p50']:>6.0f}/{b[c]['p95']:<6.0f}" for c in cols)
+        cells = " ".join(_cell(b[c], b["n"], p95=name == "OVERALL") for c in cols)
         rows.append(f"{name[:27]:<28}{b['n']:>3} {cells}")
     o = summary["overall"]
+    rows.append(
+        "n_present overall: "
+        + " ".join(f"{c.removesuffix('_ms')}={o[c]['n_present']}" for c in cols)
+    )
+    rows.append(
+        f"note: p50/p95 cover only events that logged the phase ('-' = none); "
+        f"per-host p95 is '-' below n={MIN_N_FOR_HOST_P95}."
+    )
     rows.append(f"outcomes={o['outcomes']} tiers={o['tiers']} warm_hit={o['warm_hit']}")
     return "\n".join(rows)
 
@@ -138,7 +164,7 @@ def _docker(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _post_scrape(base: str, url: str, extra: dict, timeout: float) -> int:
+def _post_scrape(base: str, url: str, extra: dict, timeout: float) -> int | str:
     body = json.dumps({"url": url, "caller": REPLAY_CALLER, **extra}).encode()
     request = urllib.request.Request(
         f"{base}/scrape", body, {"Content-Type": "application/json"}
@@ -148,6 +174,8 @@ def _post_scrape(base: str, url: str, extra: dict, timeout: float) -> int:
             return response.status
     except urllib.error.HTTPError as exc:
         return exc.code
+    except OSError:  # URLError, timeout, connection reset
+        return "error"
 
 
 def _wait(predicate, timeout_s: float) -> bool:
@@ -163,14 +191,32 @@ class Container:
     """One run of the built image, like ``make serve`` plus JSON logs on a host port."""
 
     def __init__(self, image: str, port: int, prewarm: bool) -> None:
-        self.name = f"botasaurus-replay-{port}"
+        self.image = image
+        self.port = port
+        self.prewarm = prewarm
+        self.name = f"botasaurus-replay-{port}-{os.getpid()}"
         self.base = f"http://127.0.0.1:{port}"
-        _docker("rm", "-f", self.name, check=False)
-        _docker(
-            "run", "-d", "--name", self.name, "-p", f"{port}:4010", *SHM_AND_LIMITS,
-            "-e", "LOG_FORMAT=json", "-e", f"SCRAPE_PREWARM={str(prewarm).lower()}",
-            image,
-        )  # fmt: skip
+
+    def __enter__(self) -> Container:
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", self.port)) == 0:
+                raise SystemExit(f"port {self.port} is busy; pass --port <free port>")
+        try:
+            _docker(
+                "run", "-d", "--name", self.name, "-p", f"{self.port}:4010",
+                *SHM_AND_LIMITS, "-e", "LOG_FORMAT=json",
+                "-e", f"SCRAPE_PREWARM={str(self.prewarm).lower()}", self.image,
+            )  # fmt: skip
+        except subprocess.CalledProcessError as exc:
+            self.close()
+            raise SystemExit(f"docker run failed: {exc.stderr.strip()}") from exc
+        except BaseException:
+            self.close()  # Ctrl-C between start and return must not orphan it
+            raise
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
 
     def logs(self) -> list[str]:
         done = _docker("logs", self.name, check=False)
@@ -198,8 +244,7 @@ def run_replay(args: argparse.Namespace) -> int:
     }
     print(REPLAY_CAVEAT)
     for variant in args.variants:
-        box = Container(args.image, args.port, prewarm=variant == "warm")
-        try:
+        with Container(args.image, args.port, prewarm=variant == "warm") as box:
             if not _wait(box.healthy, 60):
                 print(f"[{variant}] service not healthy", file=sys.stderr)
                 return 1
@@ -212,11 +257,9 @@ def run_replay(args: argparse.Namespace) -> int:
                 e for e in parse_scrape_finished(box.logs())
                 if e.get("caller") == REPLAY_CALLER
             ]  # fmt: skip
-        finally:
-            box.close()
         summary = summarize(events)
         summary["http_statuses"] = {
-            str(code): statuses.count(code) for code in sorted(set(statuses))
+            str(code): statuses.count(code) for code in sorted(set(statuses), key=str)
         }
         summary["requests"] = len(statuses)
         result["variants"][variant] = summary
@@ -224,16 +267,21 @@ def run_replay(args: argparse.Namespace) -> int:
         print(
             f"http_statuses={summary['http_statuses']} requests={len(statuses)} logged={len(events)}"
         )
+        if len(events) < len(statuses):
+            print(
+                f"WARNING [{variant}]: logged={len(events)} < requests={len(statuses)}; "
+                "some scrape_finished events are missing, so the table undercounts."
+            )
+        if args.summary:  # after each variant: a finished one survives a later crash
+            Path(args.summary).write_text(json.dumps(result, indent=2, sort_keys=True))
     if args.summary:
-        Path(args.summary).write_text(json.dumps(result, indent=2, sort_keys=True))
         print(f"summary written to {args.summary}")
     return 0
 
 
 def run_header_probe(args: argparse.Namespace) -> int:
     """Browser-tier request with a header Chromium rejects: expect 200-ish, no 504."""
-    box = Container(args.image, args.port, prewarm=False)
-    try:
+    with Container(args.image, args.port, prewarm=False) as box:
         if not _wait(box.healthy, 60):
             print("service not healthy", file=sys.stderr)
             return 1
@@ -243,12 +291,10 @@ def run_header_probe(args: argparse.Namespace) -> int:
         }
         status = _post_scrape(box.base, args.url, extra, args.timeout)
         rejected = [line for line in box.logs() if "scoped_headers_rejected" in line]
-    finally:
-        box.close()
     print(
         f"header_probe status={status} scoped_headers_rejected_events={len(rejected)}"
     )
-    return 0 if status != 504 and rejected else 1
+    return 0 if isinstance(status, int) and status != 504 and rejected else 1
 
 
 def main(argv: list[str] | None = None) -> int:
