@@ -4,12 +4,14 @@ from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from pydantic import AfterValidator, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.schemas.enums import EngineName
+from app.security.egress_proxy import is_loopback_host
 
 
 def _parse_env_bool(value: object) -> bool:
@@ -136,8 +138,16 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_engine_config(self) -> Settings:
         self.camoufox_url = (self.camoufox_url or "").strip().rstrip("/") or None
-        if self.default_engine is EngineName.CAMOUFOX and self.camoufox_url is None:
-            raise ValueError("SCRAPE_ENGINE=camoufox requires CAMOUFOX_URL")
+        if self.default_engine is EngineName.CAMOUFOX:
+            if self.camoufox_url is None:
+                raise ValueError("SCRAPE_ENGINE=camoufox requires CAMOUFOX_URL")
+            parsed = urlsplit(self.camoufox_url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname:
+                raise ValueError("CAMOUFOX_URL must be an http(s) URL")
+            if is_loopback_host(self.egress_bind_host):
+                raise ValueError(
+                    "SCRAPE_ENGINE=camoufox requires a non-loopback EGRESS_BIND_HOST"
+                )
         return self
 
     @property
