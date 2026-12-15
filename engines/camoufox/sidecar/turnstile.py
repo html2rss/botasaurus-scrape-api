@@ -28,10 +28,8 @@ _PROBE_JS = (
   widget: !!document.querySelector(
     '.cf-turnstile, [name="cf-turnstile-response"], script[src*="challenges.cloudflare.com"]'),
   token: [...document.querySelectorAll('[name="cf-turnstile-response"]')].some(e => e.value),
-  thin: (document.body?.innerText || '').trim().length < %d,
-})"""
-    % THIN_TEXT_CHARS
-)
+  thin: (document.body?.innerText || '').trim().length < THIN,
+})""".replace("THIN", str(THIN_TEXT_CHARS))
 
 
 async def solve(page: Any, context: Any, wait_s: float) -> bool:
