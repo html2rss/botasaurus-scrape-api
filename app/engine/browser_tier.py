@@ -299,6 +299,8 @@ def run_browser_tier(
         TimeoutPhase.BOOT,
         execution_tier=ExecutionTier.BROWSER_DRIVER,
     )
+    engine = get_engine(resolve_engine_name(session.engine.settings))
+    lease.set_engine(engine.name)
     if lease.aborted:
         return build_error(
             target_url,
@@ -310,9 +312,7 @@ def run_browser_tier(
             execution_tier=ExecutionTier.BROWSER_DRIVER,
             timeout_phase=TimeoutPhase.BOOT,
         )
-    engine = get_engine(resolve_engine_name(session.engine.settings))
     fingerprint = DriverFingerprint.from_request(payload, engine.name)
-    lease.set_engine(engine.name)
     session.warm_fingerprint = fingerprint
     warm_hit = False
     with lease.timed(WallPhase.BOOT):
