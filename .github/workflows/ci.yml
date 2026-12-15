@@ -192,3 +192,46 @@ jobs:
           SMOKE_IMAGE_NAME: botasaurus-api-smoke:ci
           SMOKE_PROFILE: ${{ matrix.profile }}
         run: make smoke
+
+  camoufox-changes:
+    name: Camoufox sidecar changes
+    runs-on: ubuntu-latest
+    outputs:
+      sidecar: ${{ steps.filter.outputs.sidecar }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Detect sidecar paths
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            sidecar:
+              - 'engines/camoufox/**'
+              - 'render_contract/**'
+              - 'tests/test_render_contract.py'
+              - 'Makefile'
+              - '.github/workflows/ci.yml'
+
+  camoufox-sidecar:
+    name: Camoufox sidecar (lint, unit, image smoke)
+    needs: camoufox-changes
+    if: ${{ needs.camoufox-changes.outputs.sidecar == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Lint sidecar Dockerfile
+        run: make lint-camoufox
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Run sidecar unit tests (Python 3.14)
+        run: make test-camoufox
+
+      - name: Build image and run integration smoke
+        run: make smoke-camoufox

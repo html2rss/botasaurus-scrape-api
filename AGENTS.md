@@ -90,3 +90,4 @@ Challenge corpus: `tests/fixtures/challenge/` is the single interstitial fixture
 
 - Docker Publish runs after a green `CI` on `main` from a push or `workflow_dispatch`; it tags `:latest` and `:<sha>`.
 - Dependabot auto-merges push with `GITHUB_TOKEN`, which starts no workflow, so that commit gets no image. Publish it with `gh workflow run ci.yml --ref main`, then confirm the `:<sha>` tag exists before pinning it downstream.
+- Camoufox sidecar (`engines/camoufox`): `POST /v1/render` is unauthenticated by design; expose it only on the internal network that also carries the egress-guarded proxy, never on a published port.

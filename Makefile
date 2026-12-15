@@ -75,3 +75,22 @@ smoke:
 REPLAY_SUMMARY ?= replay-summary.json
 replay: build
 	$(PYTHON) scripts/bench_scrape.py --replay --image $(IMAGE) --summary $(REPLAY_SUMMARY)
+
+# Camoufox render sidecar (engines/camoufox). Not part of `ready`: needs Python 3.14 and Docker.
+.PHONY: test-camoufox lint-camoufox build-camoufox smoke-camoufox
+CAMOUFOX_IMAGE ?= camoufox-sidecar:dev
+
+# Unit tests run in a throwaway uv venv on Python 3.14 (the sidecar's runtime), with the image's pinned requirements.
+test-camoufox:
+	PYTHONPATH=engines/camoufox:. uv run --python 3.14 --no-project \
+		--with-requirements engines/camoufox/requirements.txt --with httpx==0.29.0 \
+		python -W ignore::DeprecationWarning -m unittest discover -s engines/camoufox/tests
+
+lint-camoufox:
+	docker run --rm -i hadolint/hadolint < engines/camoufox/Dockerfile
+
+build-camoufox:
+	docker build -f engines/camoufox/Dockerfile -t $(CAMOUFOX_IMAGE) .
+
+smoke-camoufox: build-camoufox
+	IMAGE=$(CAMOUFOX_IMAGE) SMOKE_SKIP_BUILD=1 engines/camoufox/smoke/run.sh
