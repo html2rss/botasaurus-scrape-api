@@ -6,6 +6,7 @@ Vendor imports stay function-local so tests can patch the vendor modules.
 """
 
 import hashlib
+import secrets
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast
 
@@ -32,6 +33,9 @@ if TYPE_CHECKING:
 RENDER_ARGUMENTS = ("--use-angle=swiftshader", "--enable-unsafe-swiftshader")
 
 logger = get_logger()
+
+# Per-process salt: a client-supplied X-Request-Id must not choose the engine.
+_CANARY_SALT = secrets.token_bytes(16)
 
 
 class BrowserEngine(Protocol):
@@ -182,12 +186,15 @@ def resolve_engines(settings: Settings, request_id: str) -> list[EngineName]:
     """Service-side engine order for one scrape: first arm, then its fallback.
 
     Botasaurus stays the fallback tier behind Camoufox, whether Camoufox is the
-    default or sampled by the canary (``sha256(request_id) % 100`` below the
-    percent, so the same host lands in both arms across refreshes).
+    default or sampled by the canary (salted ``sha256(request_id) % 100`` below
+    the percent; hosts land in both arms statistically over many refreshes).
     """
     if settings.default_engine is EngineName.CAMOUFOX:
         return [EngineName.CAMOUFOX, EngineName.BOTASAURUS]
-    bucket = int.from_bytes(hashlib.sha256(request_id.encode()).digest()[:8]) % 100
+    bucket = (
+        int.from_bytes(hashlib.sha256(_CANARY_SALT + request_id.encode()).digest()[:8])
+        % 100
+    )
     if bucket < settings.camoufox_canary_percent:
         return [EngineName.CAMOUFOX, EngineName.BOTASAURUS]
     return [EngineName.BOTASAURUS]

@@ -136,6 +136,13 @@ class WorkLease:
         with self._lock:
             self._snap = replace(self._snap, engine=engine)
 
+    def begin_arm(self) -> None:
+        """Reset per-arm state so a failure on a later arm reports that arm's own."""
+        with self._lock:
+            self._snap = replace(
+                self._snap, attempts=0, strategy_used=None, warm_hit=None
+            )
+
     def record_arm(self, engine: EngineName, outcome: str, ms: int) -> None:
         with self._lock:
             self._snap = replace(

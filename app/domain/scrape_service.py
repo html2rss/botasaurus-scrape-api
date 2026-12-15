@@ -90,8 +90,6 @@ def _emit_scrape_finished(
     for prefix, arm in zip(("engine", "fallback"), snapshot.arms, strict=False):
         arm_fields[f"{prefix}_outcome"] = arm.outcome
         arm_fields[f"{prefix}_ms"] = arm.ms
-        if arm.outcome != "ok":
-            arm_fields[f"{prefix}_error_category"] = arm.outcome
     if len(snapshot.arms) > 1:
         arm_fields["fallback_engine"] = snapshot.arms[1].engine.value
     phase_fields: dict[str, Any] = {

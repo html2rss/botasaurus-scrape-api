@@ -36,7 +36,7 @@ class EngineSeamTests(unittest.TestCase):
 
     def test_canary_samples_by_request_id_and_falls_back_to_botasaurus(self) -> None:
         both = [EngineName.CAMOUFOX, EngineName.BOTASAURUS]
-        ids = [f"req-{i}" for i in range(2000)]
+        ids = [f"req-{i}" for i in range(5000)]
         self.assertEqual(
             {tuple(resolve_engines(self._canary("0"), i)) for i in ids},
             {(EngineName.BOTASAURUS,)},
@@ -49,6 +49,14 @@ class EngineSeamTests(unittest.TestCase):
         self.assertEqual(picks, [resolve_engines(half, i) for i in ids])
         share = sum(p == both for p in picks) / len(ids)
         self.assertTrue(0.44 < share < 0.56, share)
+
+    def test_request_id_alone_cannot_pick_the_engine(self) -> None:
+        settings = self._canary("50")
+        ids = [f"req-{i}" for i in range(200)]
+        before = [resolve_engines(settings, i) for i in ids]
+        with patch("app.engine.engines._CANARY_SALT", b"another-process"):
+            after = [resolve_engines(settings, i) for i in ids]
+        self.assertNotEqual(before, after)
 
     def test_camoufox_default_keeps_botasaurus_as_fallback(self) -> None:
         settings = self._canary("0", SCRAPE_ENGINE="camoufox")

@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 
 from app.config import Settings
 from app.engine.budget import (
+    COLD_BOOT_ALLOWANCE_SECONDS,
     MIN_ESCALATE_REMAINING_SECONDS,
     browser_step_budget_seconds,
     elapsed_ms,
@@ -614,12 +615,24 @@ def _run_arm(
         executor.close()
 
 
-def _falls_back(result: ScrapeSuccess | ScrapeError) -> bool:
-    """Only target-side render failures retry on the next engine; budget and SSRF verdicts do not."""
+def _falls_back(result: ScrapeSuccess | ScrapeError | Exception) -> bool:
+    """A target-side render failure or an arm crash retries on the next engine.
+
+    Budget exhaustion (timeout) and SSRF verdicts (validation) do not.
+    """
+    if isinstance(result, Exception):
+        return True
     return isinstance(result, ScrapeError) and result.error_category in (
         ErrorCategory.CHALLENGE_BLOCK,
         ErrorCategory.NAVIGATION_ERROR,
     )
+
+
+def _fallback_floor_seconds(session: ScrapeSession) -> int:
+    """Seconds the next arm needs: escalation floor plus a cold boot unless a spare is ready."""
+    pool = session.engine.warm_pool
+    warm = pool is not None and pool.has_ready_spare()
+    return MIN_ESCALATE_REMAINING_SECONDS + (0 if warm else COLD_BOOT_ALLOWANCE_SECONDS)
 
 
 def run_browser_tier(
@@ -632,13 +645,12 @@ def run_browser_tier(
 ) -> ScrapeSuccess | ScrapeError:
     """Run the engines ``resolve_engines`` picks; a failed first arm may fall back once."""
     engines = resolve_engines(settings, session.request_id)
-    result: ScrapeSuccess | ScrapeError | None = None
+    previous: ScrapeSuccess | ScrapeError | Exception | None = None
     for index, name in enumerate(engines):
-        if result is not None:
+        if previous is not None:
             left = remaining_total_seconds(settings, started_monotonic)
-            if not _falls_back(result) or left < MIN_ESCALATE_REMAINING_SECONDS:
+            if not _falls_back(previous) or left < _fallback_floor_seconds(session):
                 break
-            assert isinstance(result, ScrapeError)
             log_event(
                 logger,
                 logging.INFO,
@@ -647,20 +659,42 @@ def run_browser_tier(
                 host=urlparse(str(payload.url)).hostname,
                 from_engine=engines[index - 1].value,
                 to_engine=name.value,
-                error_category=result.error_category.value,
+                error_category=(
+                    "exception"
+                    if isinstance(previous, Exception)
+                    else previous.error_category.value
+                    if isinstance(previous, ScrapeError)
+                    else None
+                ),
                 step_budget_left_s=left,
             )
-        engine = get_engine(name)
         if index == 0:
             lease.set_engine(name)
+        lease.begin_arm()
         arm_started = time.monotonic()
-        result = _run_arm(
-            engine, payload, session, started_monotonic, lease, settings=settings
-        )
+        try:
+            previous = _run_arm(
+                get_engine(name),
+                payload,
+                session,
+                started_monotonic,
+                lease,
+                settings=settings,
+            )
+        except Exception as exc:
+            lease.record_arm(name, "exception", elapsed_ms(arm_started))
+            if index == len(engines) - 1:
+                raise
+            previous = exc
+            continue
         lease.record_arm(
             name,
-            result.error_category.value if isinstance(result, ScrapeError) else "ok",
+            previous.error_category.value
+            if isinstance(previous, ScrapeError)
+            else "ok",
             elapsed_ms(arm_started),
         )
-    assert result is not None
-    return result
+    assert previous is not None
+    if isinstance(previous, Exception):
+        raise previous
+    return previous

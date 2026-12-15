@@ -458,6 +458,10 @@ class ExecutorLifecycleTests(unittest.TestCase):
             ),
             patch("app.engine.remote_executor.EgressListener", spy),
             patch.object(WorkLease, "mark", mark),
+            patch(
+                "app.engine.browser_tier.resolve_engines",
+                return_value=[EngineName.CAMOUFOX],
+            ),
             self.assertRaises(RuntimeError),
         ):
             scraper = ScraperEngine(settings=settings, runtime_root=Path(tmp))
