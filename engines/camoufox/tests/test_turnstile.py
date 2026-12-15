@@ -21,11 +21,16 @@ class Mouse:
         self.clicks.append((x, y))
 
 
+RAISES: Any = object()
+
+
 class Box:
     def __init__(self, box: dict[str, float] | None) -> None:
         self._box = box
 
     async def bounding_box(self, timeout: float = 0) -> dict[str, float] | None:
+        if self._box is RAISES:
+            raise TimeoutError("no checkbox")
         return self._box
 
 
@@ -35,7 +40,7 @@ class Frame:
         self._checkbox = checkbox
 
     def locator(self, _selector: str) -> Box:
-        return Box(self._checkbox)
+        return Box(RAISES if self._checkbox is None else self._checkbox)
 
     async def frame_element(self) -> Box:
         return Box({"x": 100, "y": 200, "width": 300, "height": 65})

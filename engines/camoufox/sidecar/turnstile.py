@@ -17,7 +17,8 @@ POLL_S = 0.25
 # One round trip: interstitial title, widget present, and a solved token.
 _PROBE_JS = """() => ({
   interstitial: /^just a moment/i.test(document.title),
-  widget: !!document.querySelector('.cf-turnstile, [name="cf-turnstile-response"]'),
+  widget: !!document.querySelector(
+    '.cf-turnstile, [name="cf-turnstile-response"], script[src*="challenges.cloudflare.com"]'),
   token: [...document.querySelectorAll('[name="cf-turnstile-response"]')].some(e => e.value),
 })"""
 
@@ -68,6 +69,9 @@ async def _checkbox_point(frame: Any) -> tuple[float, float] | None:
         box = await frame.locator("input[type=checkbox]").bounding_box(timeout=500)
         if box and box["width"] > 0:
             return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    except Exception:  # closed shadow root or not rendered yet: use the frame box
+        pass
+    try:
         host = await (await frame.frame_element()).bounding_box()
     except Exception:
         return None
