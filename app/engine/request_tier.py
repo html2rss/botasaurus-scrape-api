@@ -111,6 +111,7 @@ def run_request_tier(
     lease: WorkLease,
     *,
     settings: Settings,
+    tier_started: float,
 ) -> ScrapeSuccess | ScrapeError | None:
     from botasaurus.request import Request
 
@@ -198,6 +199,7 @@ def run_request_tier(
                     vendor=vendor,
                     signal=signal,
                     remaining=remaining,
+                    duration_ms=elapsed_ms(tier_started),
                 )
                 return None
             if not assessment.is_clean:

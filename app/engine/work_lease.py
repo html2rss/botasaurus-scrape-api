@@ -3,9 +3,10 @@
 import asyncio
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from typing import TypeVar
 
 from app.config import Settings
@@ -17,6 +18,7 @@ from app.schemas.enums import (
     ExecutionTier,
     NavigationMode,
     TimeoutPhase,
+    WallPhase,
 )
 from app.schemas.response import ScrapeDiagnostics, ScrapeError
 
@@ -32,6 +34,7 @@ class LeaseSnapshot:
     strategy_used: NavigationMode | None = None
     execution_tier: ExecutionTier | None = None
     warm_hit: bool | None = None
+    phase_ms: dict[WallPhase, int] = field(default_factory=dict[WallPhase, int])
 
 
 class HostConcurrencyGate:
@@ -119,6 +122,22 @@ class WorkLease:
     def set_warm_hit(self, warm_hit: bool) -> None:
         with self._lock:
             self._snap = replace(self._snap, warm_hit=warm_hit)
+
+    def record(self, phase: WallPhase, ms: int) -> None:
+        """Add wall time to a phase; repeated attempts accumulate."""
+        with self._lock:
+            phase_ms = dict(self._snap.phase_ms)
+            phase_ms[phase] = phase_ms.get(phase, 0) + ms
+            self._snap = replace(self._snap, phase_ms=phase_ms)
+
+    @contextmanager
+    def timed(self, phase: WallPhase) -> Generator[float]:
+        """Attribute the block's wall time to ``phase``; yields its monotonic start."""
+        started = time.monotonic()
+        try:
+            yield started
+        finally:
+            self.record(phase, elapsed_ms(started))
 
     def snapshot(self) -> LeaseSnapshot:
         with self._lock:

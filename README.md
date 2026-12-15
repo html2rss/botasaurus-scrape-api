@@ -358,6 +358,8 @@ Use a **separate Sentry project** from html2rss-web (`BOTASAURUS_SENTRY_DSN` →
 | `SENTRY_RELEASE` | image git SHA | Release tag on events (`Settings.sentry.release`). Published images bake the commit SHA via `GIT_SHA` build-arg; override at runtime if needed. |
 | `SENTRY_SEND_DEFAULT_PII` | `false` | Send default PII when `true` (`Settings.sentry.send_default_pii`). |
 
+**Latency attribution:** `scrape_finished` logs flat integer `queue_ms`, `http_tier_ms`, `boot_ms`, `navigate_ms`, `wait_ms`, `bypass_ms`, `harvest_ms` (omitted when the phase did not run; unattributed time stays in `duration_ms`), plus `strategy_used` and the optional request `caller` label (`^[a-z0-9][a-z0-9_.:/-]{0,63}$`, logging only).
+
 **Signal routing:** Sentry is error tracking only (no metrics, tracing or profiling). Only *service-side* failures become grouped Issues: `queue`/`boot` timeouts and failures before any navigation attempt (browser boot, storage). Target-site outcomes (`challenge_block`, `work` timeouts, navigation errors on the page) are product signals: query them from the structured `scrape_finished` log event in your log pipeline.
 
 | Variable | Default | Description |

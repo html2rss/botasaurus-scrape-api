@@ -6,6 +6,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
+from typing import Any
 
 from app.config import Settings
 from app.engine import ScraperEngine
@@ -76,6 +77,9 @@ def _emit_scrape_finished(
         challenge.marker if challenge else None,
         blocked=bool(challenge and challenge.blocked),
     )
+    phase_fields: dict[str, Any] = {
+        f"{phase.value}_ms": ms for phase, ms in snapshot.phase_ms.items()
+    }
     log_event(
         logger,
         level,
@@ -85,6 +89,12 @@ def _emit_scrape_finished(
         execution_mode=payload.execution_mode.value,
         navigation_mode=payload.navigation_mode.value,
         tier=tier,
+        strategy_used=(
+            strategy.value
+            if (strategy := diagnostics.strategy_used or snapshot.strategy_used)
+            else None
+        ),
+        caller=payload.caller,
         status=status_code,
         outcome=outcome,
         error_category=error_category,
@@ -98,6 +108,7 @@ def _emit_scrape_finished(
         signal=signal if error_category == ErrorCategory.CHALLENGE_BLOCK else None,
         render_ms=diagnostics.render_ms,
         duration_ms=elapsed_ms(started_monotonic),
+        **phase_fields,
     )
 
 

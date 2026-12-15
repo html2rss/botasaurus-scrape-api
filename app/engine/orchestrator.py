@@ -27,6 +27,7 @@ from app.schemas.enums import (
     ExecutionTier,
     NavigationMode,
     TimeoutPhase,
+    WallPhase,
 )
 from app.schemas.request import ScrapeRequest
 from app.schemas.response import ScrapeError, ScrapeSuccess
@@ -112,6 +113,8 @@ class ScraperEngine:
         else:
             started_monotonic = now
         lease = lease or WorkLease.tracking_only(self.settings)
+        if deadline_monotonic is not None:
+            lease.record(WallPhase.QUEUE, elapsed_ms(started_monotonic))
 
         if lease.aborted:
             # Outer deadline reclaimed before/without session enter — exit without
@@ -150,13 +153,15 @@ class ScraperEngine:
 
                 if should_try_request_tier:
                     try:
-                        request_result = run_request_tier(
-                            payload,
-                            resolved_request_id,
-                            started_monotonic,
-                            lease,
-                            settings=self.settings,
-                        )
+                        with lease.timed(WallPhase.HTTP_TIER) as tier_started:
+                            request_result = run_request_tier(
+                                payload,
+                                resolved_request_id,
+                                started_monotonic,
+                                lease,
+                                settings=self.settings,
+                                tier_started=tier_started,
+                            )
                         if request_result is not None:
                             warm_fp = session.warm_fingerprint
                             return request_result
@@ -168,6 +173,9 @@ class ScraperEngine:
                             request_id=resolved_request_id,
                             host=urlparse(target_url).hostname,
                             error=str(exc),
+                            duration_ms=lease.snapshot().phase_ms.get(
+                                WallPhase.HTTP_TIER
+                            ),
                         )
                         if payload.execution_mode == ExecutionMode.REQUEST:
                             render_ms = elapsed_ms(started_monotonic)

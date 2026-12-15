@@ -35,7 +35,13 @@ from app.infra.metadata import MetadataResult, resolve_metadata
 from app.infra.runtime_stats import home_is_writable, tmp_free_bytes
 from app.infra.xhr_collector import XhrCollector
 from app.logging_config import get_logger, log_event
-from app.schemas.enums import ErrorCategory, ExecutionTier, NavigationMode, TimeoutPhase
+from app.schemas.enums import (
+    ErrorCategory,
+    ExecutionTier,
+    NavigationMode,
+    TimeoutPhase,
+    WallPhase,
+)
 from app.schemas.request import ScrapeRequest
 from app.schemas.response import (
     ScrapeError,
@@ -69,13 +75,17 @@ def _log_browser_boot_failed(
 
 
 def _page_state(
-    driver: DriverProtocol, target_url: str, collector: XhrCollector
+    driver: DriverProtocol,
+    target_url: str,
+    collector: XhrCollector,
+    lease: WorkLease,
 ) -> tuple[str, MetadataResult, ChallengeAssessment]:
-    html = driver.page_html or ""
-    meta = resolve_metadata(collector.document, driver.current_url, target_url)
-    assessment = ChallengeDetector.detect(
-        html, meta.status_code, driver=driver, headers=meta.headers
-    )
+    with lease.timed(WallPhase.HARVEST):
+        html = driver.page_html or ""
+        meta = resolve_metadata(collector.document, driver.current_url, target_url)
+        assessment = ChallengeDetector.detect(
+            html, meta.status_code, driver=driver, headers=meta.headers
+        )
     return html, meta, assessment
 
 
@@ -83,19 +93,23 @@ def settle_page_state(
     driver: DriverProtocol,
     target_url: str,
     collector: XhrCollector,
+    lease: WorkLease,
 ) -> tuple[str, MetadataResult, ChallengeAssessment, list[XhrResponse]]:
     """Collect final page state, attempting one Cloudflare bypass on challenges.
 
     XHR harvest runs exactly once per attempt, after any bypass, so the
     consolidated pass captures post-bypass sub-resources.
     """
-    html, meta, assessment = _page_state(driver, target_url, collector)
+    html, meta, assessment = _page_state(driver, target_url, collector, lease)
     if assessment.is_clean:
-        return html, meta, assessment, harvest_xhr(collector, driver)
+        with lease.timed(WallPhase.HARVEST):
+            return html, meta, assessment, harvest_xhr(collector, driver)
 
-    driver.detect_and_bypass_cloudflare()
-    xhr_responses = harvest_xhr(collector, driver)
-    html, meta, assessment = _page_state(driver, target_url, collector)
+    with lease.timed(WallPhase.BYPASS):
+        driver.detect_and_bypass_cloudflare()
+    with lease.timed(WallPhase.HARVEST):
+        xhr_responses = harvest_xhr(collector, driver)
+    html, meta, assessment = _page_state(driver, target_url, collector, lease)
     return html, meta, assessment, xhr_responses
 
 
@@ -333,6 +347,7 @@ def run_browser_tier(
         try:
             driver = create_driver_from_fingerprint(fingerprint, session.profile_dir)
         except Exception as exc:
+            lease.record(WallPhase.BOOT, elapsed_ms(boot_started))
             _log_browser_boot_failed(
                 request_id=request_id,
                 warm=False,
@@ -353,7 +368,8 @@ def run_browser_tier(
 
     session.warm_hit = warm_hit
     lease.set_warm_hit(warm_hit)
-    boot_ms = int((time.monotonic() - boot_started) * 1000)
+    boot_ms = elapsed_ms(boot_started)
+    lease.record(WallPhase.BOOT, boot_ms)
     log_event(
         logger,
         logging.INFO,
@@ -411,16 +427,18 @@ def run_browser_tier(
                 started_monotonic=started_monotonic,
             )
         try:
-            navigate(driver, target_url, strategy, step_budget)
+            with lease.timed(WallPhase.NAVIGATE):
+                navigate(driver, target_url, strategy, step_budget)
             if (
                 blocked := _egress_block(listener, collector, target_url, request_id)
             ) is not None:
                 return blocked
-            mid_wait = wait_for_readiness(
-                driver,
-                selector=payload.wait_for_selector,
-                timeout_seconds=min(payload.wait_timeout_seconds, step_budget),
-            )
+            with lease.timed(WallPhase.WAIT):
+                mid_wait = wait_for_readiness(
+                    driver,
+                    selector=payload.wait_for_selector,
+                    timeout_seconds=min(payload.wait_timeout_seconds, step_budget),
+                )
             if mid_wait is not None:
                 return _surface_unclean(
                     target_url,
@@ -435,7 +453,7 @@ def run_browser_tier(
                 apply_scrolling(driver)
 
             html, meta, assessment, xhr_responses = settle_page_state(
-                driver, target_url, collector
+                driver, target_url, collector, lease
             )
 
             if not assessment.is_clean:
