@@ -41,7 +41,8 @@ hits="$("${COMPOSE[@]}" logs --no-log-prefix 2>&1 | grep -cE 'egress:[A-Za-z0-9_
 echo "[e2e] 0 hits"
 
 echo "[e2e] (d) sidecar publishes no port"
-published="$("${COMPOSE[@]}" port camoufox 8080 2>/dev/null || true)"
-[[ -z "$published" ]] || fail "(d) camoufox publishes 8080 on $published"
+cid="$("${COMPOSE[@]}" ps -q camoufox)"
+published="$(docker inspect -f '{{range $port, $bindings := .NetworkSettings.Ports}}{{if $bindings}}{{$port}} {{end}}{{end}}' "$cid")"
+[[ -z "${published// /}" ]] || fail "(d) camoufox publishes: $published"
 echo "[e2e] none"
 echo "[e2e] PASS"
