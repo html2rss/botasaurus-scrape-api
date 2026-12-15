@@ -22,7 +22,7 @@ from app.security.egress_proxy import (
     HostResolver,
     Streams,
 )
-from app.security.url_guard import PinnedHost, UrlGuard
+from app.security.url_guard import PinnedHost, UrlGuard, ValidationResult
 
 PUBLIC_IP = "93.184.215.14"
 
@@ -100,6 +100,25 @@ def _basic(url: str) -> bytes:
     return b"Proxy-Authorization: Basic " + base64.b64encode(token) + b"\r\n"
 
 
+def _credential(listener: EgressListener) -> str:
+    """The ``user:secret`` pair from the advertised URL."""
+    return listener.proxy_url_for_remote().split("://", 1)[1].split("@", 1)[0]
+
+
+def _auth_line(pair: str, name: str = "Proxy-Authorization", scheme: str = "Basic"):
+    token = base64.b64encode(pair.encode()).decode()
+    return f"{name}: {scheme} {token}\r\n".encode()
+
+
+class _CountingResolve:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __call__(self, host: str, port: int) -> PinnedHost | ValidationResult:
+        self.calls += 1
+        return UrlGuard.resolve_host(host, port, resolver=lambda *_: [PUBLIC_IP])
+
+
 class RemoteListenerTests(unittest.TestCase):
     HOST = "127.0.0.1"  # connect target; the bind is the wildcard
 
@@ -108,14 +127,25 @@ class RemoteListenerTests(unittest.TestCase):
         *,
         resolve: HostResolver = UrlGuard.resolve_host,
         connect: Connector | None = None,
+        upstream: str | None = None,
+        unauthenticated_limit: int = egress_proxy.UNAUTHENTICATED_LIMIT,
     ) -> EgressListener:
         bind, advertise = "0.0.0.0", "egress.internal"
         if connect is None:
             return EgressListener(
-                bind_host=bind, advertise_host=advertise, resolve=resolve
+                upstream,
+                bind_host=bind,
+                advertise_host=advertise,
+                unauthenticated_limit=unauthenticated_limit,
+                resolve=resolve,
             )
         return EgressListener(
-            bind_host=bind, advertise_host=advertise, resolve=resolve, connect=connect
+            upstream,
+            bind_host=bind,
+            advertise_host=advertise,
+            unauthenticated_limit=unauthenticated_limit,
+            resolve=resolve,
+            connect=connect,
         )
 
     def test_default_stays_loopback_without_auth_even_with_env(self) -> None:
@@ -146,14 +176,22 @@ class RemoteListenerTests(unittest.TestCase):
             self.assertRegex(
                 url, rf"^http://egress:[\w-]+@egress\.internal:{listener.port}$"
             )
-            self.assertIn(
-                f"--proxy-server=http://127.0.0.1:{listener.port}",
-                listener.chrome_arguments,
-            )
+            with self.assertRaises(RuntimeError):
+                _ = listener.chrome_arguments
+            with self.assertRaises(RuntimeError):
+                _ = listener.url
+
+    def test_advertise_host_is_stripped(self) -> None:
+        with EgressListener(
+            bind_host=" 0.0.0.0 ",
+            advertise_host=" egress.internal ",
+        ) as listener:
+            self.assertIn("@egress.internal:", listener.proxy_url_for_remote())
 
     def test_wildcard_bind_needs_advertise_host(self) -> None:
-        with self.assertRaises(ValueError):
-            EgressListener(bind_host="0.0.0.0")
+        for host in ("0.0.0.0", "::", "::0", "0:0:0:0:0:0:0:0", " 0.0.0.0 ", ""):
+            with self.subTest(host=host), self.assertRaises(ValueError):
+                EgressListener(bind_host=host)
 
     def test_localhost_literal_is_loopback_and_unparsable_is_not(self) -> None:
         self.assertTrue(egress_proxy.is_loopback_host("localhost"))
@@ -234,6 +272,114 @@ class RemoteListenerTests(unittest.TestCase):
                     )
                     self.assertTrue(reply.startswith(b"HTTP/1.1 403"))
         self.assertEqual(connect.calls, [])
+
+    def test_no_resolve_on_407_and_malformed_line_is_407(self) -> None:
+        resolve = _CountingResolve()
+        connect = _RecordingConnect(origin_port=9)
+        with self._listener(resolve=resolve, connect=connect) as listener:
+            for raw in (
+                b"CONNECT pub.example:443 HTTP/1.1\r\n\r\n",
+                b"garbage\r\n\r\n",
+                b"GET ftp://x HTTP/1.1\r\n\r\n",
+            ):
+                with self.subTest(raw=raw):
+                    reply = _remote_exchange(listener, raw, self.HOST)
+                    self.assertTrue(reply.startswith(b"HTTP/1.1 407"))
+        self.assertEqual(resolve.calls, 0)
+        self.assertEqual(connect.calls, [])
+
+    def test_header_variants(self) -> None:
+        with self._listener() as listener:
+            good = _credential(listener)
+            user, _, secret = good.partition(":")
+            bad = _auth_line("egress:nope")
+            cases = [
+                ("lowercase scheme", _auth_line(good, scheme="basic"), True),
+                (
+                    "lowercase name",
+                    _auth_line(good, name="proxy-authorization"),
+                    True,
+                ),
+                ("bad then good", bad + _auth_line(good), True),
+                ("good then bad", _auth_line(good) + bad, True),
+                ("bad only", bad + bad, False),
+                ("wrong user", _auth_line(f"admin:{secret}"), False),
+                (
+                    "malformed base64",
+                    b"Proxy-Authorization: Basic !!not-base64!!\r\n",
+                    False,
+                ),
+                ("empty value", b"Proxy-Authorization:\r\n", False),
+            ]
+            for label, headers, ok in cases:
+                with self.subTest(label):
+                    reply = _remote_exchange(
+                        listener,
+                        b"CONNECT 10.0.0.1:443 HTTP/1.1\r\n" + headers + b"\r\n",
+                        self.HOST,
+                    )
+                    # An authorized request reaches the guard (403 for 10/8).
+                    self.assertTrue(
+                        reply.startswith(b"HTTP/1.1 403" if ok else b"HTTP/1.1 407")
+                    )
+            self.assertEqual(user, "egress")
+
+    def test_credential_not_forwarded_to_upstream_proxy(self) -> None:
+        origin = _Origin(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        connect = _RecordingConnect(origin.port)
+        with self._listener(
+            resolve=_CountingResolve(),
+            connect=connect,
+            upstream="http://up:pw@up.example:3128",
+        ) as listener:
+            pair = _credential(listener)
+            reply = _remote_exchange(
+                listener,
+                b"GET http://pub.example/ HTTP/1.1\r\n" + _auth_line(pair) + b"\r\n",
+                self.HOST,
+            )
+        self.assertTrue(reply.endswith(b"ok"))
+        self.assertIn(
+            b"Proxy-Authorization: Basic " + base64.b64encode(b"up:pw"), origin.received
+        )
+        self.assertNotIn(pair.split(":", 1)[1].encode(), origin.received)
+        self.assertNotIn(base64.b64encode(pair.encode()), origin.received)
+
+    def test_pipelined_request_only_reaches_the_guarded_destination(self) -> None:
+        origin = _Origin(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        connect = _RecordingConnect(origin.port)
+        with self._listener(resolve=_CountingResolve(), connect=connect) as listener:
+            auth = _auth_line(_credential(listener))
+            _remote_exchange(
+                listener,
+                b"GET http://pub.example/ HTTP/1.1\r\n"
+                + auth
+                + b"\r\n"
+                + b"GET http://10.0.0.1/secret HTTP/1.1\r\n"
+                + b"\r\n",
+                self.HOST,
+            )
+        self.assertEqual(connect.calls, [(PUBLIC_IP, 80)])
+
+    def test_unauthenticated_connection_cap(self) -> None:
+        with self._listener(unauthenticated_limit=1) as listener:
+            idle = socket.create_connection((self.HOST, listener.port), timeout=5)
+            try:
+                time.sleep(0.2)
+                with socket.create_connection(
+                    (self.HOST, listener.port), timeout=5
+                ) as extra:
+                    self.assertEqual(extra.recv(1024), b"")
+            finally:
+                idle.close()
+            for _ in range(40):
+                reply = _remote_exchange(
+                    listener, b"CONNECT pub.example:443 HTTP/1.1\r\n\r\n", self.HOST
+                )
+                if reply.startswith(b"HTTP/1.1 407"):
+                    break
+                time.sleep(0.05)
+            self.assertTrue(reply.startswith(b"HTTP/1.1 407"))
 
 
 class EgressListenerTests(unittest.TestCase):
