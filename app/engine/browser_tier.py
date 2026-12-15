@@ -13,6 +13,7 @@ from app.engine.budget import (
     is_timeout_exception,
 )
 from app.engine.driver_protocol import DriverProtocol
+from app.engine.engines import get_engine, resolve_engine_name
 from app.engine.envelope import TIMEOUT_ERROR_BY_PHASE, build_error, build_success
 from app.engine.session import ScrapeSession
 from app.engine.strategies import (
@@ -23,7 +24,7 @@ from app.engine.strategies import (
     resolve_strategies,
     wait_for_readiness,
 )
-from app.engine.warm_pool import DriverFingerprint, create_driver_from_fingerprint
+from app.engine.warm_pool import DriverFingerprint
 from app.engine.work_lease import WorkLease
 from app.exceptions import BrowserTabUnavailableError
 from app.infra.cookies import driver_cookies
@@ -373,6 +374,8 @@ def run_browser_tier(
         TimeoutPhase.BOOT,
         execution_tier=ExecutionTier.BROWSER_DRIVER,
     )
+    engine = get_engine(resolve_engine_name(session.engine.settings))
+    lease.set_engine(engine.name)
     if lease.aborted:
         return build_error(
             target_url,
@@ -384,7 +387,7 @@ def run_browser_tier(
             execution_tier=ExecutionTier.BROWSER_DRIVER,
             timeout_phase=TimeoutPhase.BOOT,
         )
-    fingerprint = DriverFingerprint.from_request(payload)
+    fingerprint = DriverFingerprint.from_request(payload, engine.name)
     session.warm_fingerprint = fingerprint
     warm_hit = False
     with lease.timed(WallPhase.BOOT):
@@ -424,9 +427,7 @@ def run_browser_tier(
                 )
 
             try:
-                driver = create_driver_from_fingerprint(
-                    fingerprint, session.profile_dir
-                )
+                driver = engine.create_driver(fingerprint, session.profile_dir)
             except Exception as exc:
                 _log_browser_boot_failed(
                     request_id=request_id,
@@ -460,7 +461,7 @@ def run_browser_tier(
 
     strategies = resolve_strategies(payload.navigation_mode, payload.max_retries)
     attempts = 0
-    collector = XhrCollector(target_url)
+    collector = engine.new_xhr_collector(target_url)
     driver = session.driver
     assert driver is not None
 

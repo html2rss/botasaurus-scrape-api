@@ -14,6 +14,12 @@ class NavigationMode(StrEnum):
     GOOGLE_GET_BYPASS = "google_get_bypass"
 
 
+class EngineName(StrEnum):
+    """Browser engine behind the browser tier; one per warm spare and scrape."""
+
+    BOTASAURUS = "botasaurus"
+
+
 class ExecutionTier(StrEnum):
     HTTP_REQUEST = "http_request"
     BROWSER_DRIVER = "browser_driver"

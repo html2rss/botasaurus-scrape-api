@@ -9,11 +9,8 @@ from unittest.mock import patch
 from app.config import get_settings
 from app.engine import ScraperEngine
 from app.engine.driver_protocol import close_driver
-from app.engine.warm_pool import (
-    RENDER_ARGUMENTS,
-    DriverFingerprint,
-    create_driver_from_fingerprint,
-)
+from app.engine.engines import RENDER_ARGUMENTS, create_driver
+from app.engine.warm_pool import DriverFingerprint
 from app.schemas.response import ScrapeSuccess
 from app.security.egress_proxy import driver_listener
 from tests.support.factories import scrape_request
@@ -24,7 +21,7 @@ class DriverProfileTests(unittest.TestCase):
     def setUp(self) -> None:
         CaptureDriver.last_init_kwargs = None
 
-    def test_create_driver_from_fingerprint_disables_tiny_profile(self) -> None:
+    def test_create_driver_disables_tiny_profile(self) -> None:
         payload = scrape_request(
             execution_mode="browser",
             headless=True,
@@ -36,7 +33,7 @@ class DriverProfileTests(unittest.TestCase):
         profile_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
         with patch("botasaurus.browser.Driver", CaptureDriver):
-            driver = create_driver_from_fingerprint(fingerprint, profile_dir)
+            driver = create_driver(fingerprint, profile_dir)
 
         self.assertIsInstance(driver, CaptureDriver)
         kwargs = CaptureDriver.last_init_kwargs
@@ -57,7 +54,7 @@ class DriverProfileTests(unittest.TestCase):
         profile_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
         with patch("botasaurus.browser.Driver", CaptureDriver):
-            driver = create_driver_from_fingerprint(fingerprint, profile_dir)
+            driver = create_driver(fingerprint, profile_dir)
         listener = driver_listener(driver)
         self.assertIsNotNone(listener)
         assert listener is not None

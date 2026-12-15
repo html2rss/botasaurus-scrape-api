@@ -19,7 +19,7 @@ from app.logging_config import (
     log_event,
     setup_logging,
 )
-from app.schemas.enums import ErrorCategory, ExecutionTier, TimeoutPhase
+from app.schemas.enums import EngineName, ErrorCategory, ExecutionTier, TimeoutPhase
 from app.schemas.response import (
     ChallengeSignal,
     ScrapeDiagnostics,
@@ -79,7 +79,9 @@ class ScrapeFinishedEventTests(unittest.IsolatedAsyncioTestCase):
                     lease = MagicMock()
                     lease.run = ok_run
                     lease.snapshot = MagicMock(
-                        return_value=LeaseSnapshot(warm_hit=False)
+                        return_value=LeaseSnapshot(
+                            warm_hit=False, engine=EngineName.BOTASAURUS
+                        )
                     )
                     lease_cls.return_value = lease
                     outcome = await self.service.process(
@@ -101,6 +103,7 @@ class ScrapeFinishedEventTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("error_category", payload)
                     self.assertEqual(payload["outcome"], "ok")
                     self.assertEqual(payload["warm_hit"], False)
+                    self.assertEqual(payload["engine"], "botasaurus")
                     self.assertEqual(payload["render_ms"], 42)
                     self.assertIn("duration_ms", payload)
                 else:
@@ -188,7 +191,11 @@ class ScrapeFinishedEventTests(unittest.IsolatedAsyncioTestCase):
             with patch("app.domain.scrape_service.WorkLease") as lease_cls:
                 lease = MagicMock()
                 lease.run = blocked_run
-                lease.snapshot = MagicMock(return_value=LeaseSnapshot(warm_hit=False))
+                lease.snapshot = MagicMock(
+                    return_value=LeaseSnapshot(
+                        warm_hit=False, engine=EngineName.BOTASAURUS
+                    )
+                )
                 lease_cls.return_value = lease
                 await self.service.process(
                     scrape_request(

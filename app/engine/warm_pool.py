@@ -20,15 +20,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from app.engine.driver_protocol import (
-    CdpTabProtocol,
-    DriverProtocol,
-    close_driver,
-    resolve_cdp_tab,
-)
+from app.engine.driver_protocol import DriverProtocol, close_driver
+from app.engine.engines import get_engine
 from app.infra.cgroup import cgroup_memory_under_pressure, read_cgroup_memory
 from app.logging_config import get_logger, log_event
-from app.security.egress_proxy import EgressListener, bind_driver, seed_profile
+from app.schemas.enums import EngineName
 
 if TYPE_CHECKING:
     from app.schemas.request import ScrapeRequest
@@ -42,57 +38,9 @@ PREWARM_HEADLESS_ONLY = False
 MEMORY_PRESSURE_RETRY_SECONDS = 1.0
 
 DriverFactory = Callable[["DriverFingerprint", Path], DriverProtocol]
-HealthCheck = Callable[[DriverProtocol], CdpTabProtocol | None]
+HealthCheck = Callable[[DriverProtocol], object | None]
 MemoryPressureCheck = Callable[[], bool]
 Clock = Callable[[], float]
-
-
-# Xvfb has no GL, so headed Chromium had no WebGL context at all (a hard
-# "not a real browser" tell); headless already falls back to SwiftShader.
-# Both now expose the same software WebGL renderer.
-RENDER_ARGUMENTS = ("--use-angle=swiftshader", "--enable-unsafe-swiftshader")
-
-
-def create_driver_from_fingerprint(
-    fingerprint: DriverFingerprint, spare_dir: Path
-) -> DriverProtocol:
-    """Build a Botasaurus Driver behind its own egress listener (lazy vendor import).
-
-    The user's proxy becomes the listener's upstream; Botasaurus never sees it,
-    so every Chromium connection passes the SSRF policy with pinned DNS.
-    The profile is seeded first so WebRTC cannot send UDP around the listener.
-    """
-    from typing import cast
-
-    from botasaurus.browser import Driver
-
-    window_size = (
-        [fingerprint.window_size[0], fingerprint.window_size[1]]
-        if fingerprint.window_size is not None
-        else None
-    )
-    seed_profile(spare_dir)
-    listener = EgressListener(fingerprint.proxy)
-    try:
-        driver = Driver(
-            headless=fingerprint.headless,
-            enable_xvfb_virtual_display=not fingerprint.headless,
-            arguments=[*listener.chrome_arguments, *RENDER_ARGUMENTS],
-            profile=str(spare_dir),
-            tiny_profile=False,
-            block_images=fingerprint.block_images,
-            block_images_and_css=fingerprint.block_images_and_css,
-            wait_for_complete_page_load=fingerprint.wait_for_complete_page_load,
-            user_agent=fingerprint.user_agent,
-            window_size=window_size,
-            lang=fingerprint.lang,
-            remove_default_browser_check_argument=True,
-        )
-    except BaseException:
-        listener.close()
-        raise
-    bind_driver(driver, listener)
-    return cast(DriverProtocol, driver)
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,9 +55,12 @@ class DriverFingerprint:
     user_agent: str | None
     window_size: tuple[int, int] | None
     lang: str | None
+    engine: EngineName = EngineName.BOTASAURUS
 
     @classmethod
-    def from_request(cls, payload: ScrapeRequest) -> DriverFingerprint:
+    def from_request(
+        cls, payload: ScrapeRequest, engine: EngineName = EngineName.BOTASAURUS
+    ) -> DriverFingerprint:
         window: tuple[int, int] | None = None
         if payload.window_size is not None:
             window = (payload.window_size.width, payload.window_size.height)
@@ -122,6 +73,7 @@ class DriverFingerprint:
             user_agent=payload.effective_user_agent,
             window_size=window,
             lang=payload.lang,
+            engine=engine,
         )
 
     @property
@@ -136,6 +88,7 @@ class DriverFingerprint:
                 f"ua={self.user_agent or ''}",
                 f"ws={self.window_size!s}",
                 f"lang={self.lang or ''}",
+                f"engine={self.engine}",
             ]
         )
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -172,7 +125,7 @@ class WarmDriverPool:
         self._idle_ttl_seconds = idle_ttl_seconds
         self._min_refill_seconds = min_refill_seconds
         self._driver_factory = driver_factory
-        self._health_check = health_check or resolve_cdp_tab
+        self._health_check = health_check
         self._memory_pressure = memory_pressure or cgroup_memory_under_pressure
         self._clock = clock or time.monotonic
         self._headless_only = headless_only
@@ -242,7 +195,7 @@ class WarmDriverPool:
         if (
             self._probe_health(
                 spare.driver,
-                fingerprint_hash=spare.fingerprint.fingerprint_hash[:12],
+                fingerprint=spare.fingerprint,
             )
             is None
         ):
@@ -490,10 +443,14 @@ class WarmDriverPool:
                 self._building_dir = None
 
     def _probe_health(
-        self, driver: DriverProtocol, *, fingerprint_hash: str
-    ) -> CdpTabProtocol | None:
+        self, driver: DriverProtocol, *, fingerprint: DriverFingerprint
+    ) -> object | None:
+        fingerprint_hash = fingerprint.fingerprint_hash[:12]
         try:
-            return self._health_check(driver)
+            health_check = (
+                self._health_check or get_engine(fingerprint.engine).health_check
+            )
+            return health_check(driver)
         except Exception as exc:
             log_event(
                 logger,

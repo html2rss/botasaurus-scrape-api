@@ -14,6 +14,7 @@ from app.engine.budget import elapsed_ms, now_monotonic
 from app.engine.envelope import TIMEOUT_ERROR_BY_PHASE
 from app.logging_config import get_logger
 from app.schemas.enums import (
+    EngineName,
     ErrorCategory,
     ExecutionTier,
     NavigationMode,
@@ -34,6 +35,7 @@ class LeaseSnapshot:
     strategy_used: NavigationMode | None = None
     execution_tier: ExecutionTier | None = None
     warm_hit: bool | None = None
+    engine: EngineName | None = None
     phase_ms: dict[WallPhase, int] = field(default_factory=dict[WallPhase, int])
 
 
@@ -119,6 +121,10 @@ class WorkLease:
         }
         with self._lock:
             self._snap = replace(self._snap, phase=phase, **fields)
+
+    def set_engine(self, engine: EngineName) -> None:
+        with self._lock:
+            self._snap = replace(self._snap, engine=engine)
 
     def set_warm_hit(self, warm_hit: bool) -> None:
         with self._lock:
