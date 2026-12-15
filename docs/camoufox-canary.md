@@ -1,6 +1,6 @@
 # Camoufox canary: flip runbook
 
-`CAMOUFOX_CANARY_PERCENT` (0-100, default `0`) sends that share of browser-tier scrapes to Camoufox first. Selection is a salted `sha256(request_id) % 100` (per-process random salt, so a client-supplied `X-Request-Id` cannot pick the engine). Hosts land in both arms statistically over many refreshes; query 1 keeps only hosts seen in both. A first-arm `challenge_block`, `navigation_error` or crash retries once on Botasaurus when at least 8 s (13 s without a ready warm spare, for a cold boot) remain on the total clock; the caller gets the fallback's result.
+`CAMOUFOX_CANARY_PERCENT` (0-100, default `0`) sends that share of browser-tier scrapes to Camoufox first. Selection is a salted `sha256(request_id) % 100` (per-process random salt, so a client-supplied `X-Request-Id` cannot pick the engine). Hosts land in both arms statistically over many refreshes; query 1 keeps only hosts seen in both. A first-arm `challenge_block`, `navigation_error` or crash retries once on Botasaurus when at least 8 s (15 s without a ready warm spare, for a cold boot) remain on the total clock; the caller gets the fallback's result.
 
 `scrape_finished` records the first arm separately, so the comparison is not hidden by the fallback:
 
