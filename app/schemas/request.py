@@ -51,11 +51,11 @@ class ScrapeRequest(BaseModel):
     )
     caller: str | None = Field(
         default=None,
-        pattern=r"^[a-z0-9][a-z0-9_.:/-]{0,63}$",
         description=(
             "Optional short label naming the calling surface (for example "
-            "`web.create` or `web.refresh`). Logged on `scrape_finished` for "
-            "latency analysis; never affects behavior."
+            "`web.create` or `web.refresh`). Logged on `scrape_finished` "
+            "(lowercased, reduced to `[a-z0-9_.:/-]`, 64 chars max) for latency "
+            "analysis; never affects behavior or validation."
         ),
         examples=["web.create"],
     )

@@ -173,9 +173,7 @@ class ScraperEngine:
                             request_id=resolved_request_id,
                             host=urlparse(target_url).hostname,
                             error=str(exc),
-                            duration_ms=lease.snapshot().phase_ms.get(
-                                WallPhase.HTTP_TIER
-                            ),
+                            duration_ms=elapsed_ms(tier_started),
                         )
                         if payload.execution_mode == ExecutionMode.REQUEST:
                             render_ms = elapsed_ms(started_monotonic)

@@ -9,6 +9,10 @@ from app.config import Settings
 MIN_ESCALATE_REMAINING_SECONDS = 8
 
 
+def now_monotonic() -> float:
+    return time.monotonic()
+
+
 def elapsed_ms(started_monotonic: float) -> int:
     return int((time.monotonic() - started_monotonic) * 1000)
 

@@ -311,65 +311,68 @@ def run_browser_tier(
     fingerprint = DriverFingerprint.from_request(payload)
     session.warm_fingerprint = fingerprint
     warm_hit = False
-    boot_started = time.monotonic()
+    with lease.timed(WallPhase.BOOT):
+        pool = session.engine.warm_pool
+        taken = pool.take(fingerprint) if pool is not None else None
+        if taken is not None:
+            driver, spare_dir = taken
+            # Assign immediately so session.__exit__ closes the spare on any raise.
+            session.driver = driver
+            session.profile_dir = spare_dir
+            session.adopted_profile_dir = spare_dir
+            try:
+                session.prepare_runtime_dir()
+            except OSError as exc:
+                return _boot_storage_error(
+                    target_url, request_id, started_monotonic, exc
+                )
+            warm_hit = True
+        else:
+            try:
+                session.prepare_profile_dirs()
+            except OSError as exc:
+                return _boot_storage_error(
+                    target_url, request_id, started_monotonic, exc
+                )
 
-    pool = session.engine.warm_pool
-    taken = pool.take(fingerprint) if pool is not None else None
-    if taken is not None:
-        driver, spare_dir = taken
-        # Assign immediately so session.__exit__ closes the spare on any raise.
-        session.driver = driver
-        session.profile_dir = spare_dir
-        session.adopted_profile_dir = spare_dir
-        try:
-            session.prepare_runtime_dir()
-        except OSError as exc:
-            return _boot_storage_error(target_url, request_id, started_monotonic, exc)
-        warm_hit = True
-    else:
-        try:
-            session.prepare_profile_dirs()
-        except OSError as exc:
-            return _boot_storage_error(target_url, request_id, started_monotonic, exc)
+            if lease.aborted:
+                return build_error(
+                    target_url,
+                    TIMEOUT_ERROR_BY_PHASE[TimeoutPhase.BOOT],
+                    request_id=request_id,
+                    error_category=ErrorCategory.TIMEOUT,
+                    attempts=0,
+                    render_ms=elapsed_ms(started_monotonic),
+                    execution_tier=ExecutionTier.BROWSER_DRIVER,
+                    timeout_phase=TimeoutPhase.BOOT,
+                )
 
-        if lease.aborted:
-            return build_error(
-                target_url,
-                TIMEOUT_ERROR_BY_PHASE[TimeoutPhase.BOOT],
-                request_id=request_id,
-                error_category=ErrorCategory.TIMEOUT,
-                attempts=0,
-                render_ms=elapsed_ms(started_monotonic),
-                execution_tier=ExecutionTier.BROWSER_DRIVER,
-                timeout_phase=TimeoutPhase.BOOT,
-            )
+            try:
+                driver = create_driver_from_fingerprint(
+                    fingerprint, session.profile_dir
+                )
+            except Exception as exc:
+                _log_browser_boot_failed(
+                    request_id=request_id,
+                    warm=False,
+                    started_monotonic=started_monotonic,
+                    error=exc,
+                )
+                return _tier_exception_error(
+                    target_url,
+                    request_id=request_id,
+                    attempts=0,
+                    strategy=None,
+                    started_monotonic=started_monotonic,
+                    exc=exc,
+                    timeout_phase=TimeoutPhase.BOOT,
+                )
 
-        try:
-            driver = create_driver_from_fingerprint(fingerprint, session.profile_dir)
-        except Exception as exc:
-            lease.record(WallPhase.BOOT, elapsed_ms(boot_started))
-            _log_browser_boot_failed(
-                request_id=request_id,
-                warm=False,
-                started_monotonic=started_monotonic,
-                error=exc,
-            )
-            return _tier_exception_error(
-                target_url,
-                request_id=request_id,
-                attempts=0,
-                strategy=None,
-                started_monotonic=started_monotonic,
-                exc=exc,
-                timeout_phase=TimeoutPhase.BOOT,
-            )
-
-        session.driver = driver
+            session.driver = driver
 
     session.warm_hit = warm_hit
     lease.set_warm_hit(warm_hit)
-    boot_ms = elapsed_ms(boot_started)
-    lease.record(WallPhase.BOOT, boot_ms)
+    boot_ms = lease.snapshot().phase_ms[WallPhase.BOOT]
     log_event(
         logger,
         logging.INFO,

@@ -2,6 +2,7 @@
 
 import contextvars
 import logging
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -45,6 +46,14 @@ def _outcome_and_level(body: ScrapeSuccess | ScrapeError) -> tuple[str, int]:
     if body.error_category == ErrorCategory.VALIDATION:
         return body.error_category.value, logging.INFO
     return body.error_category.value, logging.WARNING
+
+
+def _caller_label(caller: str | None) -> str | None:
+    """Log-safe caller label; sanitized here so a label can never fail a scrape."""
+    if caller is None:
+        return None
+    label = re.sub(r"[^a-z0-9_.:/-]", "", caller.lower())[:64]
+    return label.lstrip("_.:/-") or None
 
 
 def _emit_scrape_finished(
@@ -94,7 +103,7 @@ def _emit_scrape_finished(
             if (strategy := diagnostics.strategy_used or snapshot.strategy_used)
             else None
         ),
-        caller=payload.caller,
+        caller=_caller_label(payload.caller),
         status=status_code,
         outcome=outcome,
         error_category=error_category,
