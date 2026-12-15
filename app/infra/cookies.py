@@ -1,8 +1,9 @@
 """Cookies earned during a scrape, scoped to the target host(s)."""
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from http.cookiejar import CookieJar
+from typing import Any
 from urllib.parse import urlparse
 
 from app.engine.driver_protocol import DriverProtocol
@@ -25,6 +26,16 @@ def _scoped(hosts: set[str], cookies: Iterable[tuple[str, str, str]]) -> dict[st
     return out
 
 
+def scoped_cookies(
+    raw: Iterable[Mapping[str, Any]], target_url: str, final_url: str | None
+) -> dict[str, str]:
+    """Name/value map of raw cookie dicts scoped to the target and final hosts."""
+    return _scoped(
+        _hosts(target_url, final_url),
+        ((str(c["name"]), str(c["value"]), str(c.get("domain") or "")) for c in raw),
+    )
+
+
 def driver_cookies(
     driver: DriverProtocol, target_url: str, final_url: str | None
 ) -> dict[str, str]:
@@ -33,10 +44,7 @@ def driver_cookies(
     except Exception as exc:
         log_event(logger, logging.WARNING, "cookies_read_failed", error=str(exc))
         return {}
-    return _scoped(
-        _hosts(target_url, final_url),
-        ((str(c["name"]), str(c["value"]), str(c.get("domain", ""))) for c in raw),
-    )
+    return scoped_cookies(raw, target_url, final_url)
 
 
 def jar_cookies(

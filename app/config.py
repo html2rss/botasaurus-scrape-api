@@ -101,6 +101,7 @@ class Settings(BaseSettings):
     egress_advertise_host: str | None = Field(
         default=None, validation_alias="EGRESS_ADVERTISE_HOST"
     )
+    camoufox_url: str | None = Field(default=None, validation_alias="CAMOUFOX_URL")
     log_format: LogFormat = Field(default=LogFormat.TEXT, validation_alias="LOG_FORMAT")
     runtime_root: Path = Field(default=Path("/tmp/scrape"))
     environment: str = Field(default="production", validation_alias="ENVIRONMENT")
@@ -130,6 +131,13 @@ class Settings(BaseSettings):
                 f"work={self.scrape_work_timeout_seconds} "
                 f"total={self.scrape_timeout_seconds}"
             )
+        return self
+
+    @model_validator(mode="after")
+    def validate_engine_config(self) -> Settings:
+        self.camoufox_url = (self.camoufox_url or "").strip().rstrip("/") or None
+        if self.default_engine is EngineName.CAMOUFOX and self.camoufox_url is None:
+            raise ValueError("SCRAPE_ENGINE=camoufox requires CAMOUFOX_URL")
         return self
 
     @property

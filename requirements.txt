@@ -3,4 +3,4 @@ uvicorn==0.56.0
 pydantic-settings==2.16.4
 sentry-sdk==3.1.0
 botasaurus @ git+https://github.com/omkarcloud/botasaurus.git@7936afad5f8ca78fe0581a9dabd5f7d6964c6b1a
-
+httpx==0.29.0
