@@ -86,6 +86,14 @@ def _emit_scrape_finished(
         challenge.marker if challenge else None,
         blocked=bool(challenge and challenge.blocked),
     )
+    arm_fields: dict[str, Any] = {}
+    for prefix, arm in zip(("engine", "fallback"), snapshot.arms, strict=False):
+        arm_fields[f"{prefix}_outcome"] = arm.outcome
+        arm_fields[f"{prefix}_ms"] = arm.ms
+        if arm.outcome != "ok":
+            arm_fields[f"{prefix}_error_category"] = arm.outcome
+    if len(snapshot.arms) > 1:
+        arm_fields["fallback_engine"] = snapshot.arms[1].engine.value
     phase_fields: dict[str, Any] = {
         f"{phase.value}_ms": ms for phase, ms in snapshot.phase_ms.items()
     }
@@ -118,6 +126,7 @@ def _emit_scrape_finished(
         signal=signal if error_category == ErrorCategory.CHALLENGE_BLOCK else None,
         render_ms=diagnostics.render_ms,
         duration_ms=elapsed_ms(started_monotonic),
+        **arm_fields,
         **phase_fields,
     )
 

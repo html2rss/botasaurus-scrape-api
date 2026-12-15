@@ -7,15 +7,17 @@ from urllib.parse import urlparse
 
 from app.config import Settings
 from app.engine.budget import (
+    MIN_ESCALATE_REMAINING_SECONDS,
     browser_step_budget_seconds,
     elapsed_ms,
     is_timeout_exception,
+    remaining_total_seconds,
 )
 from app.engine.engines import (
     BrowserEngine,
     RemoteEngine,
     get_engine,
-    resolve_engine_name,
+    resolve_engines,
 )
 from app.engine.envelope import TIMEOUT_ERROR_BY_PHASE, build_error, build_success
 from app.engine.executor import AttemptExecutor
@@ -438,7 +440,8 @@ def _boot_executor(
     return _boot_local(engine, payload, session, lease, settings, started_monotonic)
 
 
-def run_browser_tier(
+def _run_arm(
+    engine: BrowserEngine | RemoteEngine,
     payload: ScrapeRequest,
     session: ScrapeSession,
     started_monotonic: float,
@@ -446,14 +449,13 @@ def run_browser_tier(
     *,
     settings: Settings,
 ) -> ScrapeSuccess | ScrapeError:
+    """Boot one engine and run its strategy loop to a terminal result."""
     target_url = str(payload.url)
     request_id = session.request_id
     lease.mark(
         TimeoutPhase.BOOT,
         execution_tier=ExecutionTier.BROWSER_DRIVER,
     )
-    engine = get_engine(resolve_engine_name(session.engine.settings))
-    lease.set_engine(engine.name)
     if lease.aborted:
         return build_error(
             target_url,
@@ -610,3 +612,55 @@ def run_browser_tier(
         )
     finally:
         executor.close()
+
+
+def _falls_back(result: ScrapeSuccess | ScrapeError) -> bool:
+    """Only target-side render failures retry on the next engine; budget and SSRF verdicts do not."""
+    return isinstance(result, ScrapeError) and result.error_category in (
+        ErrorCategory.CHALLENGE_BLOCK,
+        ErrorCategory.NAVIGATION_ERROR,
+    )
+
+
+def run_browser_tier(
+    payload: ScrapeRequest,
+    session: ScrapeSession,
+    started_monotonic: float,
+    lease: WorkLease,
+    *,
+    settings: Settings,
+) -> ScrapeSuccess | ScrapeError:
+    """Run the engines ``resolve_engines`` picks; a failed first arm may fall back once."""
+    engines = resolve_engines(settings, session.request_id)
+    result: ScrapeSuccess | ScrapeError | None = None
+    for index, name in enumerate(engines):
+        if result is not None:
+            left = remaining_total_seconds(settings, started_monotonic)
+            if not _falls_back(result) or left < MIN_ESCALATE_REMAINING_SECONDS:
+                break
+            assert isinstance(result, ScrapeError)
+            log_event(
+                logger,
+                logging.INFO,
+                "scrape_engine_fallback",
+                request_id=session.request_id,
+                host=urlparse(str(payload.url)).hostname,
+                from_engine=engines[index - 1].value,
+                to_engine=name.value,
+                error_category=result.error_category.value,
+                step_budget_left_s=left,
+            )
+        engine = get_engine(name)
+        if index == 0:
+            lease.set_engine(name)
+        arm_started = time.monotonic()
+        result = _run_arm(
+            engine, payload, session, started_monotonic, lease, settings=settings
+        )
+        lease.record_arm(
+            name,
+            result.error_category.value if isinstance(result, ScrapeError) else "ok",
+            elapsed_ms(arm_started),
+        )
+    assert result is not None
+    return result

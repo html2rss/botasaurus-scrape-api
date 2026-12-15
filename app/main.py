@@ -18,6 +18,7 @@ from app.infra.runtime_stats import RuntimeStatsReporter, run_runtime_preflight
 from app.infra.sentry import flush_sentry, setup_sentry
 from app.infra.version import botasaurus_version
 from app.logging_config import get_logger, log_event, setup_logging
+from app.schemas.enums import EngineName
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -59,6 +60,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             log_format=resolved_settings.log_format.value,
             sentry=bool(resolved_settings.sentry.dsn.strip()),
         )
+        if (
+            resolved_settings.default_engine is EngineName.CAMOUFOX
+            and resolved_settings.camoufox_canary_percent
+        ):
+            log_event(
+                get_logger(),
+                logging.WARNING,
+                "camoufox_canary_ignored",
+                camoufox_canary_percent=resolved_settings.camoufox_canary_percent,
+                reason="SCRAPE_ENGINE=camoufox is already camoufox-first",
+            )
         stats = RuntimeStatsReporter(
             interval_seconds=float(
                 resolved_settings.scrape_runtime_stats_interval_seconds

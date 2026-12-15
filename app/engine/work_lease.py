@@ -29,6 +29,15 @@ T = TypeVar("T")
 
 
 @dataclass(frozen=True, slots=True)
+class ArmRecord:
+    """One engine attempt of the browser tier: ``outcome`` is ``ok`` or an error category."""
+
+    engine: EngineName
+    outcome: str
+    ms: int
+
+
+@dataclass(frozen=True, slots=True)
 class LeaseSnapshot:
     phase: TimeoutPhase = TimeoutPhase.QUEUE
     attempts: int = 0
@@ -36,6 +45,7 @@ class LeaseSnapshot:
     execution_tier: ExecutionTier | None = None
     warm_hit: bool | None = None
     engine: EngineName | None = None
+    arms: tuple[ArmRecord, ...] = ()
     phase_ms: dict[WallPhase, int] = field(default_factory=dict[WallPhase, int])
 
 
@@ -125,6 +135,12 @@ class WorkLease:
     def set_engine(self, engine: EngineName) -> None:
         with self._lock:
             self._snap = replace(self._snap, engine=engine)
+
+    def record_arm(self, engine: EngineName, outcome: str, ms: int) -> None:
+        with self._lock:
+            self._snap = replace(
+                self._snap, arms=(*self._snap.arms, ArmRecord(engine, outcome, ms))
+            )
 
     def set_warm_hit(self, warm_hit: bool) -> None:
         with self._lock:
