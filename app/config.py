@@ -93,6 +93,14 @@ class Settings(BaseSettings):
     default_engine: EngineName = Field(
         default=EngineName.BOTASAURUS, validation_alias="SCRAPE_ENGINE"
     )
+    # Values only: the remote-browser executor passes them to EgressListener
+    # per listener; the default listener stays loopback for Botasaurus.
+    egress_bind_host: str = Field(
+        default="127.0.0.1", validation_alias="EGRESS_BIND_HOST"
+    )
+    egress_advertise_host: str | None = Field(
+        default=None, validation_alias="EGRESS_ADVERTISE_HOST"
+    )
     log_format: LogFormat = Field(default=LogFormat.TEXT, validation_alias="LOG_FORMAT")
     runtime_root: Path = Field(default=Path("/tmp/scrape"))
     environment: str = Field(default="production", validation_alias="ENVIRONMENT")
