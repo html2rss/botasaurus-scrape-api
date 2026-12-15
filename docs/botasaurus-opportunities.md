@@ -12,7 +12,7 @@ against real blocked hosts.
 
 | # | Finding | Evidence | Fix |
 | --- | --- | --- | --- |
-| A1 | `settle_page_state` calls `bypass_cloudflare`; driver has no such method → **silent no-op**. The post-challenge "bypass" step never runs. | `browser_tier.py:86`; driver only has `detect_and_bypass_cloudflare` (`driver.py:1396`) | Call `detect_and_bypass_cloudflare`; only when marker is Cloudflare. |
+| A1 | `BotasaurusAttemptExecutor._settle` calls `bypass_cloudflare`; driver has no such method → **silent no-op**. The post-challenge "bypass" step never runs. | `executor.py` (`_settle`); driver only has `detect_and_bypass_cloudflare` (`driver.py:1396`) | Call `detect_and_bypass_cloudflare`; only when marker is Cloudflare. |
 | A2 | Detector driver signals `is_in_challenge`, `is_blocked` don't exist; `is_bot_detected` exists but only detects Cloudflare title/turnstile and PerimeterX text. **DataDome is invisible to driver checks.** | `detector.py:29-33`; `driver.py:1353-1371` | Drop the two dead names; use `get_bot_detected_by()` (returns vendor) as the marker label. |
 | A3 | `sleep_random` doesn't exist → readiness/scroll always fall back to fixed `sleep(1)` / `sleep(0.5)` (robotic timing). | `strategies.py:145,181`; driver has `short_random_sleep` / `long_random_sleep` | Use those. |
 | A4 | `organic_get` doesn't exist; `NavigationMode.ORGANIC_GET` silently degrades to `google_get`. | `strategies.py:68-69` | Either implement via `get_via(url, referer)` or remove the enum value (no-compat rule). |

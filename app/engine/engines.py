@@ -10,8 +10,11 @@ from typing import TYPE_CHECKING, Protocol, cast
 
 from app.config import Settings
 from app.engine.driver_protocol import DriverProtocol, resolve_cdp_tab
+from app.engine.executor import AttemptExecutor, BotasaurusAttemptExecutor
+from app.engine.work_lease import WorkLease
 from app.infra.xhr_collector import XhrCollector
 from app.schemas.enums import EngineName
+from app.schemas.request import ScrapeRequest
 from app.security.egress_proxy import EgressListener, bind_driver, seed_profile
 
 if TYPE_CHECKING:
@@ -26,9 +29,8 @@ RENDER_ARGUMENTS = ("--use-angle=swiftshader", "--enable-unsafe-swiftshader")
 class BrowserEngine(Protocol):
     """Engine-specific driver lifecycle and capabilities.
 
-    Out of S1 scope (still Botasaurus/CDP, reached from ``strategies`` and
-    ``browser_tier`` directly): ``configure_driver``, ``harvest_xhr`` and the
-    Cloudflare bypass.
+    ``new_executor`` owns the per-attempt driver calls. Still Botasaurus/CDP and
+    reached from ``browser_tier`` directly: ``configure_driver``.
     """
 
     name: EngineName
@@ -42,6 +44,14 @@ class BrowserEngine(Protocol):
         ...
 
     def new_xhr_collector(self, target_url: str) -> XhrCollector: ...
+
+    def new_executor(
+        self,
+        driver: DriverProtocol,
+        collector: XhrCollector,
+        lease: WorkLease,
+        payload: ScrapeRequest,
+    ) -> AttemptExecutor: ...
 
 
 class BotasaurusEngine:
@@ -91,6 +101,15 @@ class BotasaurusEngine:
 
     def new_xhr_collector(self, target_url: str) -> XhrCollector:
         return XhrCollector(target_url)
+
+    def new_executor(
+        self,
+        driver: DriverProtocol,
+        collector: XhrCollector,
+        lease: WorkLease,
+        payload: ScrapeRequest,
+    ) -> AttemptExecutor:
+        return BotasaurusAttemptExecutor(driver, collector, lease, payload)
 
 
 _ENGINES: dict[EngineName, BrowserEngine] = {
