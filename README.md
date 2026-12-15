@@ -50,7 +50,7 @@ Images are published to Docker Hub as `html2rss/botasaurus-scrape-api` and, for 
 ## Documentation
 
 - [Deployment](https://html2rss.github.io/web-application/deployment/): run the scraper with html2rss-web.
-- Camoufox engine: set `SCRAPE_ENGINE=camoufox` and `CAMOUFOX_URL`; see `deploy/compose.camoufox.yml` for the API plus sidecar layout.
+- Camoufox engine: set `SCRAPE_ENGINE=camoufox` and `CAMOUFOX_URL`; see `deploy/compose.camoufox.yml` for the API plus sidecar layout. Botasaurus stays the fallback when Camoufox fails. To try Camoufox on a share of scrapes first, set `CAMOUFOX_CANARY_PERCENT` (0-100, default `0` = off; needs `CAMOUFOX_URL` and a non-loopback `EGRESS_BIND_HOST`) and follow [`docs/camoufox-canary.md`](docs/camoufox-canary.md).
 - [Environment variables](https://html2rss.github.io/web-application/reference/env-variables/): scraper settings and the timeout chain.
 - [Monitoring](https://html2rss.github.io/web-application/reference/monitoring/): health, Sentry and scraper log events.
 - [Strategies](https://html2rss.github.io/ruby-gem/reference/strategy/): how html2rss uses this service.

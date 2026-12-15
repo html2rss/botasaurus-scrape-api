@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.domain.scrape_service import ScrapeService
 from app.engine import ScraperEngine
 from app.engine.envelope import TIMEOUT_ERROR_BY_PHASE
-from app.engine.work_lease import LeaseSnapshot
+from app.engine.work_lease import ArmRecord, LeaseSnapshot
 from app.logging_config import (
     LOGGER_NAME,
     JsonFormatter,
@@ -267,3 +267,97 @@ class ScrapeFinishedEventTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScrapeFinishedArmFieldsTests(unittest.TestCase):
+    def test_first_arm_and_fallback_fields(self) -> None:
+        from app.domain.scrape_service import _emit_scrape_finished  # pyright: ignore[reportPrivateUsage]
+
+        body = ScrapeSuccess(
+            url="https://example.com/",
+            final_url="https://example.com/",
+            status_code=200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            html="<html>ok</html>",
+            diagnostics=ScrapeDiagnostics(
+                request_id="req-arms",
+                attempts=1,
+                render_ms=42,
+                execution_tier=ExecutionTier.BROWSER_DRIVER,
+            ),
+        )
+        snapshot = LeaseSnapshot(
+            engine=EngineName.CAMOUFOX,
+            arms=(
+                ArmRecord(EngineName.CAMOUFOX, "challenge_block", 1200),
+                ArmRecord(EngineName.BOTASAURUS, "ok", 3400),
+            ),
+        )
+        logger, stream, handler = _capture_logger("json")
+        try:
+            _emit_scrape_finished(
+                payload=scrape_request(execution_mode="browser"),
+                host="example.com",
+                body=body,
+                status_code=200,
+                snapshot=snapshot,
+                started_monotonic=0.0,
+            )
+        finally:
+            logger.removeHandler(handler)
+        event = json.loads(stream.getvalue().strip().splitlines()[-1])
+        self.assertEqual(event["engine"], "camoufox")
+        self.assertEqual(event["engine_outcome"], "challenge_block")
+        self.assertEqual(event["engine_ms"], 1200)
+        self.assertEqual(event["fallback_engine"], "botasaurus")
+        self.assertEqual(event["fallback_outcome"], "ok")
+        self.assertEqual(event["fallback_ms"], 3400)
+        self.assertNotIn("engine_error_category", event)
+        self.assertNotIn("fallback_error_category", event)
+        self.assertEqual(event["outcome"], "ok")
+
+    def test_single_arm_keeps_existing_fields_and_adds_only_arm_fields(self) -> None:
+        from app.domain.scrape_service import _emit_scrape_finished  # pyright: ignore[reportPrivateUsage]
+
+        body = ScrapeSuccess(
+            url="https://example.com/",
+            final_url="https://example.com/",
+            status_code=200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            html="<html>ok</html>",
+            diagnostics=ScrapeDiagnostics(
+                request_id="req-one",
+                attempts=1,
+                render_ms=42,
+                execution_tier=ExecutionTier.BROWSER_DRIVER,
+            ),
+        )
+
+        def emit(snapshot: LeaseSnapshot) -> dict[str, object]:
+            logger, stream, handler = _capture_logger("json")
+            try:
+                _emit_scrape_finished(
+                    payload=scrape_request(execution_mode="browser"),
+                    host="example.com",
+                    body=body,
+                    status_code=200,
+                    snapshot=snapshot,
+                    started_monotonic=0.0,
+                )
+            finally:
+                logger.removeHandler(handler)
+            return json.loads(stream.getvalue().strip().splitlines()[-1])
+
+        before = emit(LeaseSnapshot(engine=EngineName.BOTASAURUS))
+        after = emit(
+            LeaseSnapshot(
+                engine=EngineName.BOTASAURUS,
+                arms=(ArmRecord(EngineName.BOTASAURUS, "ok", 900),),
+            )
+        )
+        added = set(after) - set(before)
+        self.assertEqual(added, {"engine_outcome", "engine_ms"})
+        self.assertEqual(
+            {k: after[k] for k in before if k != "ts"},
+            {k: v for k, v in before.items() if k != "ts"},
+        )

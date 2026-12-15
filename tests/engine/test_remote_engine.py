@@ -18,7 +18,7 @@ from app.engine.engines import (
     RemoteEngine,
     get_engine,
     get_local_engine,
-    resolve_engine_name,
+    resolve_engines,
 )
 from app.engine.executor import AttemptResult
 from app.engine.remote_executor import CamoufoxAttemptExecutor
@@ -126,6 +126,10 @@ class RemoteEngineTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.dict(_ENGINES, {EngineName.CAMOUFOX: engine}),
+            patch(
+                "app.engine.browser_tier.resolve_engines",
+                return_value=[EngineName.CAMOUFOX],
+            ),
             patch("app.engine.remote_executor.EgressListener", spy),
         ):
             scraper = ScraperEngine(settings=settings, runtime_root=Path(tmp))
@@ -144,7 +148,7 @@ class RemoteEngineTests(unittest.TestCase):
         ):
             Settings(_env_file=None)  # pyright: ignore[reportCallIssue]
         settings = _settings()
-        self.assertEqual(resolve_engine_name(settings), EngineName.CAMOUFOX)
+        self.assertEqual(resolve_engines(settings, "r1")[0], EngineName.CAMOUFOX)
         self.assertIsInstance(get_engine(EngineName.CAMOUFOX), RemoteEngine)
         self.assertIsInstance(get_local_engine(EngineName.BOTASAURUS), BotasaurusEngine)
         with self.assertRaises(ValueError):
@@ -454,6 +458,10 @@ class ExecutorLifecycleTests(unittest.TestCase):
             ),
             patch("app.engine.remote_executor.EgressListener", spy),
             patch.object(WorkLease, "mark", mark),
+            patch(
+                "app.engine.browser_tier.resolve_engines",
+                return_value=[EngineName.CAMOUFOX],
+            ),
             self.assertRaises(RuntimeError),
         ):
             scraper = ScraperEngine(settings=settings, runtime_root=Path(tmp))

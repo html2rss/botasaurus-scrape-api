@@ -8,6 +8,12 @@ from app.config import Settings
 # total scrape clock (Chromium boot is not free).
 MIN_ESCALATE_REMAINING_SECONDS = 8
 
+# Extra seconds the fallback to Botasaurus needs for a cold Chromium boot when
+# no warm spare is ready. Covers the observed cold-boot p95/max of about 6.3 s
+# (7 days of scrape_finished boot_ms, n=9; p50 2.4 s). Revisit once the canary
+# has more samples.
+COLD_BOOT_ALLOWANCE_SECONDS = 7
+
 # A page target can appear as a bare Connection before Botasaurus builds its
 # Tab (TargetCreated lags Target.getTargets); poll this long, in these steps.
 TAB_APPEAR_WAIT_SECONDS = 1.0
