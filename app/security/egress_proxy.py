@@ -147,6 +147,9 @@ def _is_unspecified_host(host: str) -> bool:
         return False
 
 
+_START_TIMEOUT_SECONDS = 5
+
+
 class EgressListener:
     """One proxy listener; ``upstream`` is the user's optional next hop.
 
@@ -206,12 +209,20 @@ class EgressListener:
         self._upstream_status: str | None = None
         self._closed = False
         self._loop = _shared_loop()
-        self._server = asyncio.run_coroutine_threadsafe(
+        starting = asyncio.run_coroutine_threadsafe(
             asyncio.start_server(
                 self._handle, self._bind_host or None, 0, limit=_HEAD_LIMIT
             ),
             self._loop,
-        ).result(timeout=5)
+        )
+        try:
+            self._server = starting.result(timeout=_START_TIMEOUT_SECONDS)
+        except BaseException:
+            # A start that outlives the wait must not bind later.
+            if not starting.cancel() and starting.exception() is None:
+                late = starting.result()
+                self._loop.call_soon_threadsafe(late.close)
+            raise
         self.port: int = self._server.sockets[0].getsockname()[1]
 
     @property

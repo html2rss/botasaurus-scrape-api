@@ -4,12 +4,14 @@ from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from pydantic import AfterValidator, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.schemas.enums import EngineName
+from app.security.egress_proxy import is_loopback_host
 
 
 def _parse_env_bool(value: object) -> bool:
@@ -101,6 +103,7 @@ class Settings(BaseSettings):
     egress_advertise_host: str | None = Field(
         default=None, validation_alias="EGRESS_ADVERTISE_HOST"
     )
+    camoufox_url: str | None = Field(default=None, validation_alias="CAMOUFOX_URL")
     log_format: LogFormat = Field(default=LogFormat.TEXT, validation_alias="LOG_FORMAT")
     runtime_root: Path = Field(default=Path("/tmp/scrape"))
     environment: str = Field(default="production", validation_alias="ENVIRONMENT")
@@ -130,6 +133,21 @@ class Settings(BaseSettings):
                 f"work={self.scrape_work_timeout_seconds} "
                 f"total={self.scrape_timeout_seconds}"
             )
+        return self
+
+    @model_validator(mode="after")
+    def validate_engine_config(self) -> Settings:
+        self.camoufox_url = (self.camoufox_url or "").strip().rstrip("/") or None
+        if self.default_engine is EngineName.CAMOUFOX:
+            if self.camoufox_url is None:
+                raise ValueError("SCRAPE_ENGINE=camoufox requires CAMOUFOX_URL")
+            parsed = urlsplit(self.camoufox_url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname:
+                raise ValueError("CAMOUFOX_URL must be an http(s) URL")
+            if is_loopback_host(self.egress_bind_host):
+                raise ValueError(
+                    "SCRAPE_ENGINE=camoufox requires a non-loopback EGRESS_BIND_HOST"
+                )
         return self
 
     @property

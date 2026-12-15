@@ -57,6 +57,9 @@ class _FakeExecutor:
     def egress_block_reason(self) -> str | None:
         return None
 
+    def close(self) -> None:
+        return None
+
     def inspect_failure(self) -> ChallengeAssessment | None:
         self.inspected += 1
         return CLOUDFLARE

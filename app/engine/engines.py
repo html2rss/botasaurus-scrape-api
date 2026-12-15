@@ -5,15 +5,21 @@ warm spares, so a spare built by one engine is never handed to another.
 Vendor imports stay function-local so tests can patch the vendor modules.
 """
 
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast
+
+import httpx
 
 from app.config import Settings
 from app.engine.driver_protocol import DriverProtocol, resolve_cdp_tab
 from app.engine.executor import AttemptExecutor, BotasaurusAttemptExecutor
+from app.engine.remote_executor import CamoufoxAttemptExecutor
+from app.engine.strategies import resolve_strategies
 from app.engine.work_lease import WorkLease
 from app.infra.xhr_collector import XhrCollector
-from app.schemas.enums import EngineName
+from app.logging_config import get_logger, log_event
+from app.schemas.enums import EngineName, NavigationMode
 from app.schemas.request import ScrapeRequest
 from app.security.egress_proxy import EgressListener, bind_driver, seed_profile
 
@@ -25,6 +31,8 @@ if TYPE_CHECKING:
 # Both now expose the same software WebGL renderer.
 RENDER_ARGUMENTS = ("--use-angle=swiftshader", "--enable-unsafe-swiftshader")
 
+logger = get_logger()
+
 
 class BrowserEngine(Protocol):
     """Engine-specific driver lifecycle and capabilities.
@@ -34,6 +42,10 @@ class BrowserEngine(Protocol):
     """
 
     name: EngineName
+
+    def strategies(
+        self, mode: NavigationMode, max_retries: int
+    ) -> list[NavigationMode]: ...
 
     def create_driver(
         self, fingerprint: DriverFingerprint, spare_dir: Path
@@ -56,6 +68,11 @@ class BrowserEngine(Protocol):
 
 class BotasaurusEngine:
     name = EngineName.BOTASAURUS
+
+    def strategies(
+        self, mode: NavigationMode, max_retries: int
+    ) -> list[NavigationMode]:
+        return resolve_strategies(mode, max_retries)
 
     def create_driver(
         self, fingerprint: DriverFingerprint, spare_dir: Path
@@ -112,13 +129,76 @@ class BotasaurusEngine:
         return BotasaurusAttemptExecutor(driver, collector, lease, payload)
 
 
-_ENGINES: dict[EngineName, BrowserEngine] = {
+class RemoteEngine:
+    """Renders through the Camoufox sidecar: no driver, no warm pool, no profile.
+
+    ``browser_tier`` tells the two engine kinds apart in one place
+    (``_boot_executor``). Bypass is not served yet; it degrades to
+    ``google_get`` so feed configs that request it keep working.
+    """
+
+    name = EngineName.CAMOUFOX
+
+    def __init__(self, transport: httpx.BaseTransport | None = None) -> None:
+        self._transport = transport
+
+    def strategies(
+        self, mode: NavigationMode, max_retries: int
+    ) -> list[NavigationMode]:
+        requested = resolve_strategies(mode, max_retries)
+        if NavigationMode.GOOGLE_GET_BYPASS not in requested:
+            return requested
+        used: list[NavigationMode] = []
+        for strategy in requested:
+            mapped = (
+                NavigationMode.GOOGLE_GET
+                if strategy is NavigationMode.GOOGLE_GET_BYPASS
+                else strategy
+            )
+            # Auto already tries google_get first; a second identical pass is waste.
+            if mode is NavigationMode.AUTO and mapped in used:
+                continue
+            used.append(mapped)
+        log_event(
+            logger,
+            logging.WARNING,
+            "scrape_strategy_degraded",
+            requested=NavigationMode.GOOGLE_GET_BYPASS.value,
+            used=NavigationMode.GOOGLE_GET.value,
+            engine=self.name.value,
+        )
+        return used
+
+    def new_executor(
+        self, payload: ScrapeRequest, lease: WorkLease, settings: Settings
+    ) -> CamoufoxAttemptExecutor:
+        if settings.camoufox_url is None:
+            raise ValueError("CAMOUFOX_URL is not configured")
+        return CamoufoxAttemptExecutor(
+            payload,
+            lease,
+            settings,
+            base_url=settings.camoufox_url,
+            transport=self._transport,
+        )
+
+
+_ENGINES: dict[EngineName, BrowserEngine | RemoteEngine] = {
     EngineName.BOTASAURUS: BotasaurusEngine(),
+    EngineName.CAMOUFOX: RemoteEngine(),
 }
 
 
-def get_engine(name: EngineName) -> BrowserEngine:
+def get_engine(name: EngineName) -> BrowserEngine | RemoteEngine:
     return _ENGINES[name]
+
+
+def get_local_engine(name: EngineName) -> BrowserEngine:
+    """A driver-backed engine; warm spares and cold boots never target a remote one."""
+    engine = get_engine(name)
+    if isinstance(engine, RemoteEngine):
+        raise ValueError(f"engine {name} has no driver")
+    return engine
 
 
 def resolve_engine_name(settings: Settings) -> EngineName:
@@ -128,4 +208,4 @@ def resolve_engine_name(settings: Settings) -> EngineName:
 
 def create_driver(fingerprint: DriverFingerprint, spare_dir: Path) -> DriverProtocol:
     """``DriverFactory`` for the warm pool and boot path: dispatch on the fingerprint."""
-    return get_engine(fingerprint.engine).create_driver(fingerprint, spare_dir)
+    return get_local_engine(fingerprint.engine).create_driver(fingerprint, spare_dir)

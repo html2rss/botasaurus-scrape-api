@@ -48,6 +48,8 @@ class AttemptResult:
     assessment: ChallengeAssessment | None = None
     xhr: list[XhrResponse] = field(default_factory=list[XhrResponse])
     cookies: dict[str, str] = field(default_factory=dict[str, str])
+    # Set with ``exc`` when more attempts against this engine cannot help.
+    terminal: bool = False
 
     def __post_init__(self) -> None:
         settled = self.meta is not None
@@ -99,6 +101,10 @@ class AttemptExecutor(Protocol):
         """Reason a hop of the main-frame navigation chain was refused, if any."""
         ...
 
+    def close(self) -> None:
+        """Release what the executor owns beyond the driver; idempotent."""
+        ...
+
 
 class BotasaurusAttemptExecutor:
     """Today's per-attempt navigate / wait / settle / harvest over a CDP driver."""
@@ -126,6 +132,10 @@ class BotasaurusAttemptExecutor:
         if self._listener is not None:
             self._listener.clear_blocked()
         self._collector.reset()
+
+    def close(self) -> None:
+        # The session owns the driver and its listener.
+        return None
 
     def egress_block_reason(self) -> str | None:
         if self._listener is None:

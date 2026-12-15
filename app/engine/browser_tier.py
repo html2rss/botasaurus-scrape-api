@@ -11,14 +11,16 @@ from app.engine.budget import (
     elapsed_ms,
     is_timeout_exception,
 )
-from app.engine.engines import get_engine, resolve_engine_name
+from app.engine.engines import (
+    BrowserEngine,
+    RemoteEngine,
+    get_engine,
+    resolve_engine_name,
+)
 from app.engine.envelope import TIMEOUT_ERROR_BY_PHASE, build_error, build_success
 from app.engine.executor import AttemptExecutor
 from app.engine.session import ScrapeSession
-from app.engine.strategies import (
-    configure_driver,
-    resolve_strategies,
-)
+from app.engine.strategies import configure_driver
 from app.engine.warm_pool import DriverFingerprint
 from app.engine.work_lease import WorkLease
 from app.exceptions import BrowserTabUnavailableError
@@ -270,33 +272,17 @@ def _work_budget_timeout(
     )
 
 
-def run_browser_tier(
+def _boot_local(
+    engine: BrowserEngine,
     payload: ScrapeRequest,
     session: ScrapeSession,
-    started_monotonic: float,
     lease: WorkLease,
-    *,
     settings: Settings,
-) -> ScrapeSuccess | ScrapeError:
+    started_monotonic: float,
+) -> tuple[AttemptExecutor, float] | ScrapeError:
+    """Boot a local driver (warm spare or cold) and wrap it in its executor."""
     target_url = str(payload.url)
     request_id = session.request_id
-    lease.mark(
-        TimeoutPhase.BOOT,
-        execution_tier=ExecutionTier.BROWSER_DRIVER,
-    )
-    engine = get_engine(resolve_engine_name(session.engine.settings))
-    lease.set_engine(engine.name)
-    if lease.aborted:
-        return build_error(
-            target_url,
-            TIMEOUT_ERROR_BY_PHASE[TimeoutPhase.BOOT],
-            request_id=request_id,
-            error_category=ErrorCategory.TIMEOUT,
-            attempts=0,
-            render_ms=elapsed_ms(started_monotonic),
-            execution_tier=ExecutionTier.BROWSER_DRIVER,
-            timeout_phase=TimeoutPhase.BOOT,
-        )
     fingerprint = DriverFingerprint.from_request(payload, engine.name)
     session.warm_fingerprint = fingerprint
     warm_hit = False
@@ -369,8 +355,6 @@ def run_browser_tier(
         boot_ms=boot_ms,
     )
 
-    strategies = resolve_strategies(payload.navigation_mode, payload.max_retries)
-    attempts = 0
     collector = engine.new_xhr_collector(target_url)
     driver = session.driver
     assert driver is not None
@@ -403,136 +387,226 @@ def run_browser_tier(
             timeout_phase=None,
         )
     browser_ready_monotonic = time.monotonic()
+    executor = engine.new_executor(driver, collector, lease, payload)
+    return executor, browser_ready_monotonic
+
+
+def _boot_remote(
+    engine: RemoteEngine,
+    payload: ScrapeRequest,
+    session: ScrapeSession,
+    lease: WorkLease,
+    settings: Settings,
+    started_monotonic: float,
+) -> tuple[AttemptExecutor, float] | ScrapeError:
+    """A remote engine has no driver, pool or profile: only its executor boots."""
+    with lease.timed(WallPhase.BOOT):
+        try:
+            executor = engine.new_executor(payload, lease, settings)
+        except Exception as exc:
+            _log_browser_boot_failed(
+                request_id=session.request_id,
+                warm=False,
+                started_monotonic=started_monotonic,
+                error=exc,
+            )
+            return _tier_exception_error(
+                str(payload.url),
+                request_id=session.request_id,
+                attempts=0,
+                strategy=None,
+                started_monotonic=started_monotonic,
+                exc=exc,
+                timeout_phase=TimeoutPhase.BOOT,
+            )
+    return executor, time.monotonic()
+
+
+def _boot_executor(
+    engine: BrowserEngine | RemoteEngine,
+    payload: ScrapeRequest,
+    session: ScrapeSession,
+    lease: WorkLease,
+    settings: Settings,
+    started_monotonic: float,
+) -> tuple[AttemptExecutor, float] | ScrapeError:
+    """The one place the tier tells local-driver engines from remote ones."""
+    if isinstance(engine, RemoteEngine):
+        return _boot_remote(
+            engine, payload, session, lease, settings, started_monotonic
+        )
+    return _boot_local(engine, payload, session, lease, settings, started_monotonic)
+
+
+def run_browser_tier(
+    payload: ScrapeRequest,
+    session: ScrapeSession,
+    started_monotonic: float,
+    lease: WorkLease,
+    *,
+    settings: Settings,
+) -> ScrapeSuccess | ScrapeError:
+    target_url = str(payload.url)
+    request_id = session.request_id
     lease.mark(
-        TimeoutPhase.WORK,
+        TimeoutPhase.BOOT,
         execution_tier=ExecutionTier.BROWSER_DRIVER,
     )
-
-    executor = engine.new_executor(driver, collector, lease, payload)
-    for attempt_index, strategy in enumerate(strategies, start=1):
-        attempts = attempt_index
-        executor.begin_attempt()
-        has_more = attempt_index < len(strategies)
-        next_strategy = strategies[attempt_index] if has_more else None
+    engine = get_engine(resolve_engine_name(session.engine.settings))
+    lease.set_engine(engine.name)
+    if lease.aborted:
+        return build_error(
+            target_url,
+            TIMEOUT_ERROR_BY_PHASE[TimeoutPhase.BOOT],
+            request_id=request_id,
+            error_category=ErrorCategory.TIMEOUT,
+            attempts=0,
+            render_ms=elapsed_ms(started_monotonic),
+            execution_tier=ExecutionTier.BROWSER_DRIVER,
+            timeout_phase=TimeoutPhase.BOOT,
+        )
+    strategies = engine.strategies(payload.navigation_mode, payload.max_retries)
+    booted = _boot_executor(
+        engine, payload, session, lease, settings, started_monotonic
+    )
+    if isinstance(booted, ScrapeError):
+        return booted
+    executor, browser_ready_monotonic = booted
+    attempts = 0
+    try:
         lease.mark(
             TimeoutPhase.WORK,
-            attempts=attempts,
-            strategy_used=strategy,
             execution_tier=ExecutionTier.BROWSER_DRIVER,
         )
-        step_budget = browser_step_budget_seconds(
-            settings, started_monotonic, browser_ready_monotonic
-        )
-        if step_budget <= 0:
-            return _work_budget_timeout(
-                target_url,
-                request_id=request_id,
+        for attempt_index, strategy in enumerate(strategies, start=1):
+            attempts = attempt_index
+            executor.begin_attempt()
+            has_more = attempt_index < len(strategies)
+            next_strategy = strategies[attempt_index] if has_more else None
+            lease.mark(
+                TimeoutPhase.WORK,
                 attempts=attempts,
-                strategy=strategy,
-                started_monotonic=started_monotonic,
+                strategy_used=strategy,
+                execution_tier=ExecutionTier.BROWSER_DRIVER,
             )
-        result = executor.run(
-            strategy,
-            step_budget,
-            defers_bypass=lambda found, current=strategy, upcoming=next_strategy: (
-                _escalates_to_bypass(
-                    found,
-                    current,
-                    upcoming,
-                    browser_step_budget_seconds(
-                        settings, started_monotonic, browser_ready_monotonic
-                    ),
-                )
-            ),
-            egress_check=lambda: _egress_block(executor, target_url, request_id),
-        )
-        if result.blocked is not None:
-            return result.blocked
-        exc = result.exc
-        if exc is not None:
-            log_event(
-                logger,
-                logging.WARNING,
-                "scrape_attempt_failed",
-                request_id=request_id,
-                host=urlparse(target_url).hostname,
-                mode=str(payload.navigation_mode),
-                strategy=strategy.value,
-                attempt=attempt_index,
-                error=str(exc),
-            )
-            if (blocked := _egress_block(executor, target_url, request_id)) is not None:
-                return blocked
-            assessment = executor.inspect_failure()
-        else:
-            assessment = result.mid_wait or result.assessment
-            if (
-                (meta := result.meta) is not None
-                and assessment is not None
-                and assessment.is_clean
-            ):
-                return build_success(
-                    target_url,
-                    request_id=request_id,
-                    html=result.html,
-                    final_url=meta.final_url,
-                    status_code=meta.status_code,
-                    headers=meta.headers,
-                    metadata_error=meta.metadata_error,
-                    attempts=attempts,
-                    strategy_used=strategy,
-                    render_ms=elapsed_ms(started_monotonic),
-                    execution_tier=ExecutionTier.BROWSER_DRIVER,
-                    assessment=assessment,
-                    xhr_responses=result.xhr,
-                    cookies=result.cookies,
-                )
-        if assessment is not None and not assessment.is_clean:
-            step_left = browser_step_budget_seconds(
+            step_budget = browser_step_budget_seconds(
                 settings, started_monotonic, browser_ready_monotonic
             )
-            if _escalates_to_bypass(assessment, strategy, next_strategy, step_left):
-                if (
-                    blocked := _begin_escalation(
-                        executor,
-                        target_url,
-                        request_id,
-                        attempt=attempts,
-                        strategy=strategy,
-                        assessment=assessment,
-                        step_budget_left=step_left,
+            if step_budget <= 0:
+                return _work_budget_timeout(
+                    target_url,
+                    request_id=request_id,
+                    attempts=attempts,
+                    strategy=strategy,
+                    started_monotonic=started_monotonic,
+                )
+            result = executor.run(
+                strategy,
+                step_budget,
+                defers_bypass=lambda found, current=strategy, upcoming=next_strategy: (
+                    _escalates_to_bypass(
+                        found,
+                        current,
+                        upcoming,
+                        browser_step_budget_seconds(
+                            settings, started_monotonic, browser_ready_monotonic
+                        ),
                     )
+                ),
+                egress_check=lambda: _egress_block(executor, target_url, request_id),
+            )
+            if result.blocked is not None:
+                return result.blocked
+            exc = result.exc
+            if exc is not None:
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "scrape_attempt_failed",
+                    request_id=request_id,
+                    host=urlparse(target_url).hostname,
+                    mode=str(payload.navigation_mode),
+                    strategy=strategy.value,
+                    attempt=attempt_index,
+                    error=str(exc),
+                    error_type=type(exc).__name__,
+                )
+                if (
+                    blocked := _egress_block(executor, target_url, request_id)
                 ) is not None:
                     return blocked
+                assessment = executor.inspect_failure()
+            else:
+                assessment = result.mid_wait or result.assessment
+                if (
+                    (meta := result.meta) is not None
+                    and assessment is not None
+                    and assessment.is_clean
+                ):
+                    return build_success(
+                        target_url,
+                        request_id=request_id,
+                        html=result.html,
+                        final_url=meta.final_url,
+                        status_code=meta.status_code,
+                        headers=meta.headers,
+                        metadata_error=meta.metadata_error,
+                        attempts=attempts,
+                        strategy_used=strategy,
+                        render_ms=elapsed_ms(started_monotonic),
+                        execution_tier=ExecutionTier.BROWSER_DRIVER,
+                        assessment=assessment,
+                        xhr_responses=result.xhr,
+                        cookies=result.cookies,
+                    )
+            if assessment is not None and not assessment.is_clean:
+                step_left = browser_step_budget_seconds(
+                    settings, started_monotonic, browser_ready_monotonic
+                )
+                if _escalates_to_bypass(assessment, strategy, next_strategy, step_left):
+                    if (
+                        blocked := _begin_escalation(
+                            executor,
+                            target_url,
+                            request_id,
+                            attempt=attempts,
+                            strategy=strategy,
+                            assessment=assessment,
+                            step_budget_left=step_left,
+                        )
+                    ) is not None:
+                        return blocked
+                    continue
+            if exc is None or assessment is None or not assessment.is_clean:
+                return _surface_unclean(
+                    target_url,
+                    request_id=request_id,
+                    attempts=attempts,
+                    strategy=strategy,
+                    started_monotonic=started_monotonic,
+                    assessment=assessment or UNREADABLE_SURFACE,
+                )
+            if has_more and not result.terminal:
                 continue
-        if exc is None or assessment is None or not assessment.is_clean:
-            return _surface_unclean(
+            return _tier_exception_error(
                 target_url,
                 request_id=request_id,
                 attempts=attempts,
                 strategy=strategy,
                 started_monotonic=started_monotonic,
-                assessment=assessment or UNREADABLE_SURFACE,
+                exc=exc,
+                timeout_phase=TimeoutPhase.WORK if is_timeout_exception(exc) else None,
             )
-        if has_more:
-            continue
-        return _tier_exception_error(
+
+        return build_error(
             target_url,
+            "Scrape failed after all strategy attempts",
             request_id=request_id,
             attempts=attempts,
-            strategy=strategy,
-            started_monotonic=started_monotonic,
-            exc=exc,
-            timeout_phase=TimeoutPhase.WORK if is_timeout_exception(exc) else None,
+            strategy_used=strategies[-1] if strategies else None,
+            render_ms=elapsed_ms(started_monotonic),
+            error_category=ErrorCategory.NAVIGATION_ERROR,
+            execution_tier=ExecutionTier.BROWSER_DRIVER,
         )
-
-    return build_error(
-        target_url,
-        "Scrape failed after all strategy attempts",
-        request_id=request_id,
-        attempts=attempts,
-        strategy_used=strategies[-1] if strategies else None,
-        render_ms=elapsed_ms(started_monotonic),
-        error_category=ErrorCategory.NAVIGATION_ERROR,
-        execution_tier=ExecutionTier.BROWSER_DRIVER,
-    )
+    finally:
+        executor.close()

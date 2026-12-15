@@ -77,7 +77,7 @@ replay: build
 	$(PYTHON) scripts/bench_scrape.py --replay --image $(IMAGE) --summary $(REPLAY_SUMMARY)
 
 # Camoufox render sidecar (engines/camoufox). Not part of `ready`: needs Python 3.14 and Docker.
-.PHONY: test-camoufox lint-camoufox build-camoufox smoke-camoufox
+.PHONY: smoke-camoufox-e2e test-camoufox lint-camoufox build-camoufox smoke-camoufox
 CAMOUFOX_IMAGE ?= camoufox-sidecar:dev
 
 # Unit tests run in a throwaway uv venv on Python 3.14 (the sidecar's runtime), with the image's pinned requirements.
@@ -94,3 +94,7 @@ build-camoufox:
 
 smoke-camoufox: build-camoufox
 	IMAGE=$(CAMOUFOX_IMAGE) SMOKE_SKIP_BUILD=1 engines/camoufox/smoke/run.sh
+
+# Compose example end to end: API plus sidecar built from this tree.
+smoke-camoufox-e2e:
+	./scripts/smoke-camoufox-e2e.sh
