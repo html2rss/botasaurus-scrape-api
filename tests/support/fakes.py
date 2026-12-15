@@ -1,9 +1,11 @@
 """Shared test fakes for scrape API layers."""
 
+import json
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.cookiejar import CookieJar
+from queue import Queue
 from typing import Any, ClassVar, cast
 
 from app.engine.driver_protocol import CdpTabProtocol, DriverProtocol
@@ -99,13 +101,34 @@ class DriverConfigureState:
     navigation: list[str] = field(default_factory=_empty_navigation)
 
 
+class _FakeSocket:
+    """Takes raw override resumes; replies on the tab's queue like the listener."""
+
+    def __init__(self, tab: InstrumentedDriverTab) -> None:
+        self._tab = tab
+
+    def send(self, frame: str) -> None:
+        command = json.loads(frame)
+        assert command["method"] == "Fetch.continueRequest"
+        if self._tab.reject_overrides:
+            self._tab.rejected.append(command["params"])
+            self._tab.queue.put({"id": command["id"], "error": {"code": -32602}})
+        else:
+            self._tab.queue.put({"id": command["id"], "result": {}})
+            self._tab.continued.append(command["params"])
+
+
 class InstrumentedDriverTab(FakeDriverTab):
     """Records Fetch interception and replays paused requests through it."""
 
     def __init__(self, state: DriverConfigureState) -> None:
         self.state = state
+        self.queue: Queue[dict[str, Any]] = Queue()
+        self.websocket = _FakeSocket(self)
+        self.reject_overrides = False
+        self.rejected: list[dict[str, Any]] = []
         self.paused_handlers: list[Callable[[Any], None]] = []
-        self._continued: list[dict[str, Any]] = []
+        self.continued: list[dict[str, Any]] = []
 
     def send(self, cdp_obj: Any, /, *, wait_for_response: bool = True) -> Any:
         command = next(cdp_obj)
@@ -115,7 +138,7 @@ class InstrumentedDriverTab(FakeDriverTab):
                 self.state.fetch_patterns.append([p["urlPattern"] for p in patterns])
             case "Fetch.continueRequest":
                 assert not wait_for_response, "continueRequest must not block"
-                self._continued.append(command["params"])
+                self.continued.append(command["params"])
             case _:
                 pass
 
@@ -136,7 +159,7 @@ class InstrumentedDriverTab(FakeDriverTab):
 
         event = cdp.fetch.RequestPaused.from_json(
             {
-                "requestId": f"r{len(self._continued)}",
+                "requestId": f"r{len(self.continued)}",
                 "request": {
                     "url": url,
                     "method": "GET",
@@ -148,11 +171,11 @@ class InstrumentedDriverTab(FakeDriverTab):
                 "resourceType": "Document",
             }
         )
-        continued = len(self._continued)
+        continued = len(self.continued)
         for handler in self.paused_handlers:
             handler(event)
-        assert len(self._continued) == continued + 1, "paused request never resumed"
-        params = self._continued[-1]
+        assert len(self.continued) == continued + 1, "paused request never resumed"
+        params = self.continued[-1]
         override = cast(list[dict[str, str]] | None, params.get("headers"))
         if override is None:
             return None
