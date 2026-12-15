@@ -81,7 +81,8 @@ Challenge corpus: `tests/fixtures/challenge/` is the single interstitial fixture
 
 - `make check` before finish (lint, test, typecheck, openapi-verify).
 - Pydantic/route response metadata change → `make openapi` + commit snapshot.
-- API/Docker/error-semantics change → `make smoke` + update README same change.
+- API/Docker/error-semantics change → `make smoke`.
+- Docs: a change to a user-facing surface (config keys or defaults, env vars or flags, CLI/MCP verbs, feed output, user-visible error kinds, operator signals such as logs, health, metrics) updates its page on https://html2rss.github.io in a linked docs PR. The README is an entry point: keep only what a reader needs before a first run or first PR; depth lives on the docs site. Rule owner: html2rss/workspace AGENTS.md.
 - `make smoke` (`SMOKE_PROFILE=all`): `contract-prewarm-off` (build/boot, health, scrape paths, isolation, SSRF, request-tier, headers, `organic_get`, scroll, Sentry sidecar); `prewarm-on-warm-handoff` (`SCRAPE_PREWARM=true`, cold then warm `warm_hit`). CI titles: `Smoke (prewarm=false, cold)`, `Smoke (prewarm=true, warm-handoff)`. Image job: `docker-smoke-image` (`scope=smoke-linux-amd64`); matrix: `cache-from` + `SMOKE_SKIP_BUILD=1`.
 - Commits scoped (infra vs API vs docs).
 
