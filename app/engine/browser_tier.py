@@ -3,6 +3,7 @@
 import errno
 import logging
 import time
+from collections.abc import Callable
 from urllib.parse import urlparse
 
 from app.config import Settings
@@ -95,14 +96,24 @@ def settle_page_state(
     target_url: str,
     collector: XhrCollector,
     lease: WorkLease,
+    *,
+    defers_bypass: Callable[[ChallengeAssessment], bool] | None = None,
 ) -> tuple[str, MetadataResult, ChallengeAssessment, list[XhrResponse]]:
     """Collect final page state, attempting one Cloudflare bypass on challenges.
+
+    ``defers_bypass`` names challenges the caller will hand to the bypass
+    strategy; for those the in-page bypass is skipped so one attempt never pays
+    for two bypasses, and the unclean assessment is returned as is.
 
     XHR harvest runs exactly once per attempt, after any bypass, so the
     consolidated pass captures post-bypass sub-resources.
     """
     html, meta, assessment = _page_state(driver, target_url, collector, lease)
     if assessment.is_clean:
+        with lease.timed(WallPhase.HARVEST):
+            return html, meta, assessment, harvest_xhr(collector, driver)
+
+    if defers_bypass is not None and defers_bypass(assessment):
         with lease.timed(WallPhase.HARVEST):
             return html, meta, assessment, harvest_xhr(collector, driver)
 
@@ -565,7 +576,20 @@ def run_browser_tier(
                 apply_scrolling(driver)
 
             html, meta, assessment, xhr_responses = settle_page_state(
-                driver, target_url, collector, lease
+                driver,
+                target_url,
+                collector,
+                lease,
+                defers_bypass=lambda found, current=strategy, upcoming=next_strategy: (
+                    _escalates_to_bypass(
+                        found,
+                        current,
+                        upcoming,
+                        browser_step_budget_seconds(
+                            settings, started_monotonic, browser_ready_monotonic
+                        ),
+                    )
+                ),
             )
 
             if not assessment.is_clean:
@@ -629,6 +653,8 @@ def run_browser_tier(
             ) is not None:
                 return blocked
             assessment = _inspect_assessment(driver, collector)
+            # A real navigation timeout consumes the step budget, so escalation
+            # here only fires for fast or non-timeout exceptions.
             if assessment is not None and not assessment.is_clean:
                 step_left = browser_step_budget_seconds(
                     settings, started_monotonic, browser_ready_monotonic

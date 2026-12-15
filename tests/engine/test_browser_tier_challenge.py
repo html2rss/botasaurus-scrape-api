@@ -124,6 +124,9 @@ class _EscalatingDriver(_ScenarioDriver):
             self.page_html = type(self).challenge_html
             self.on_challenge()
 
+    def detect_and_bypass_cloudflare(self) -> None:
+        type(self).events.append("inpage_bypass")
+
     def on_challenge(self) -> None:
         """Hook for the first (non-bypass) navigation's challenge surface."""
 
@@ -316,9 +319,23 @@ class BrowserTierChallengeTests(unittest.TestCase):
         self.assertEqual(events[events.index("nav:google_get") - 1], WallPhase.NAVIGATE)
         self.assertEqual(events[events.index("nav:bypass") - 1], WallPhase.BYPASS)
 
+    def test_escalation_is_logged_with_attribution(self) -> None:
+        with self.assertLogs(level="INFO") as logs:
+            self._run_success(_EscalatingDriver, "req-escalate-log")
+        line = next(m for m in logs.output if "scrape_challenge_escalated" in m)
+        for fragment in (
+            "attempt=1",
+            "vendor=cloudflare",
+            "signal=html",
+            "step_budget_left_s=",
+        ):
+            self.assertIn(fragment, line)
+
     def test_header_only_cloudflare_marker_escalates_post_settle(self) -> None:
         result = self._run_success(_HeaderChallengeDriver, "req-header-cf")
         self._assert_escalated(_HeaderChallengeDriver, result)
+        # The escalating attempt skips the in-page bypass: one bypass, not two.
+        self.assertNotIn("inpage_bypass", _HeaderChallengeDriver.events)
 
     def test_navigation_timeout_on_cloudflare_challenge_escalates(self) -> None:
         result = self._run_success(_RaisingEscalatingDriver, "req-exc-escalate")
