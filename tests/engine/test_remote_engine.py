@@ -165,7 +165,11 @@ class RemoteEngineTests(unittest.TestCase):
         engine = RemoteEngine()
         self.assertEqual(
             engine.strategies(NavigationMode.AUTO, 2),
-            [NavigationMode.GOOGLE_GET, NavigationMode.GOOGLE_GET_BYPASS, NavigationMode.GET],
+            [
+                NavigationMode.GOOGLE_GET,
+                NavigationMode.GOOGLE_GET_BYPASS,
+                NavigationMode.GET,
+            ],
         )
         self.assertEqual(
             engine.strategies(NavigationMode.GOOGLE_GET_BYPASS, 1),
@@ -319,13 +323,16 @@ class RemoteEngineTests(unittest.TestCase):
         self.assertNotIn(token, "\n".join(logs.output))
         self.assertIn("[redacted]", result.error)
 
-    def test_cloudflare_challenge_escalates_to_bypass_and_records_bypass_ms(self) -> None:
+    def test_cloudflare_challenge_escalates_to_bypass_and_records_bypass_ms(
+        self,
+    ) -> None:
         challenge = (CHALLENGE_FIXTURES / "cloudflare_interstitial.html").read_text()
 
         def respond(request: httpx.Request) -> httpx.Response:
             if json.loads(request.content)["strategy"] == "google_get_bypass":
                 return httpx.Response(
-                    200, json=_ok(phase_ms={"navigate": 90, "bypass": 2400, "harvest": 10})
+                    200,
+                    json=_ok(phase_ms={"navigate": 90, "bypass": 2400, "harvest": 10}),
                 )
             return httpx.Response(
                 200, json=_ok(html=challenge, document={"status": 403, "headers": {}})
@@ -335,7 +342,8 @@ class RemoteEngineTests(unittest.TestCase):
         result, lease = self._scrape(sidecar, navigation_mode="auto", max_retries=2)
         self.assertIsInstance(result, ScrapeSuccess)
         self.assertEqual(
-            [r["strategy"] for r in sidecar.requests], ["google_get", "google_get_bypass"]
+            [r["strategy"] for r in sidecar.requests],
+            ["google_get", "google_get_bypass"],
         )
         self.assertEqual(lease.snapshot().phase_ms[WallPhase.BYPASS], 2400)
 
@@ -348,7 +356,8 @@ class RemoteEngineTests(unittest.TestCase):
         assert isinstance(result, ScrapeError)
         self.assertEqual(result.error_category, ErrorCategory.CHALLENGE_BLOCK)
         self.assertEqual(
-            [r["strategy"] for r in sidecar.requests], ["google_get", "google_get_bypass"]
+            [r["strategy"] for r in sidecar.requests],
+            ["google_get", "google_get_bypass"],
         )
 
 

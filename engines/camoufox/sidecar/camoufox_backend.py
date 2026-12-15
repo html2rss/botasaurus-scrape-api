@@ -311,7 +311,9 @@ class CamoufoxBackend:
         if signals.bypass_attempted:
             tracker.phase = "bypass"
             t = time.monotonic()
-            wait_s = min(self._settings.bypass_wait_s, remaining_ms() / 1000 - _HARVEST_RESERVE_S)
+            wait_s = min(
+                self._settings.bypass_wait_s, remaining_ms() / 1000 - _HARVEST_RESERVE_S
+            )
             if wait_s > 0:
                 await turnstile.solve(page, context, wait_s)
             phase_ms.bypass = _ms(t)

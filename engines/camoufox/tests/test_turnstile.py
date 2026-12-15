@@ -103,7 +103,7 @@ class TurnstileTest(unittest.TestCase):
             frames=[Frame(CHALLENGE)],
         )
         self.assertTrue(run(page))
-        (x, y), = page.mouse.clicks
+        ((x, y),) = page.mouse.clicks
         self.assertTrue(125 <= x <= 135 and 227 <= y <= 238)
 
     def test_clicks_at_most_once_when_the_challenge_stays(self) -> None:

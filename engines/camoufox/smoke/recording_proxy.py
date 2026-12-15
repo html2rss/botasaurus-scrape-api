@@ -109,9 +109,7 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
                 "iso.test": ISOLATION_PAGE,
                 "ua.test": UA_PAGE,
                 "turnstile.test": TURNSTILE_PAGE,
-            }.get(
-                urlsplit(target).hostname or "", PAGE
-            )
+            }.get(urlsplit(target).hostname or "", PAGE)
             writer.write(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s"
                 % (len(page), page)

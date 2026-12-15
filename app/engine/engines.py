@@ -5,7 +5,6 @@ warm spares, so a spare built by one engine is never handed to another.
 Vendor imports stay function-local so tests can patch the vendor modules.
 """
 
-import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast
 

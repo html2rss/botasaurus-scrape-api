@@ -60,7 +60,9 @@ async def _cleared(context: Any, probe: dict[str, bool]) -> bool:
     if probe["token"] and not probe["interstitial"]:
         return True
     cookies = await context.cookies()
-    return any(c["name"] == "cf_clearance" for c in cookies) and not probe["interstitial"]
+    return (
+        any(c["name"] == "cf_clearance" for c in cookies) and not probe["interstitial"]
+    )
 
 
 async def _checkbox_point(frame: Any) -> tuple[float, float] | None:
