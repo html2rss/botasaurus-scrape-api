@@ -174,6 +174,44 @@ def _challenge_block_error(
     )
 
 
+def _escalates_to_bypass(
+    assessment: ChallengeAssessment,
+    strategy: NavigationMode,
+    next_strategy: NavigationMode | None,
+    step_budget_left: int,
+) -> bool:
+    """True when the bypass strategy can act on this challenge and may still run."""
+    if (
+        next_strategy is not NavigationMode.GOOGLE_GET_BYPASS
+        or strategy is NavigationMode.GOOGLE_GET_BYPASS
+        or not assessment.challenge_detected
+        or step_budget_left <= 0
+    ):
+        return False
+    vendor, _signal = describe_challenge(
+        assessment.detected_marker, blocked=assessment.blocked_detected
+    )
+    return vendor == "cloudflare"
+
+
+def _log_escalation(
+    request_id: str,
+    target_url: str,
+    strategy: NavigationMode,
+    assessment: ChallengeAssessment,
+) -> None:
+    log_event(
+        logger,
+        logging.INFO,
+        "scrape_challenge_escalated",
+        request_id=request_id,
+        host=urlparse(target_url).hostname,
+        strategy=strategy.value,
+        next_strategy=NavigationMode.GOOGLE_GET_BYPASS.value,
+        marker=assessment.detected_marker,
+    )
+
+
 def _surface_unclean(
     target_url: str,
     *,
@@ -183,7 +221,13 @@ def _surface_unclean(
     started_monotonic: float,
     assessment: ChallengeAssessment,
 ) -> ScrapeError:
-    """Fail closed: any unclean assessment is challenge_block (no soft-retry)."""
+    """Fail closed: surface an unclean assessment as challenge_block.
+
+    The only soft-retry is `_escalates_to_bypass`: a Cloudflare challenge
+    escalates to `google_get_bypass` when a next attempt and step budget
+    remain. DataDome, unknown vendors, hard blocks, and egress blocks never
+    escalate; they end here.
+    """
     vendor, signal = describe_challenge(
         assessment.detected_marker, blocked=assessment.blocked_detected
     )
@@ -433,6 +477,7 @@ def run_browser_tier(
             # sub-request must not turn a later failure into an SSRF error.
             listener.clear_blocked()
         has_more = attempt_index < len(strategies)
+        next_strategy = strategies[attempt_index] if has_more else None
         lease.mark(
             TimeoutPhase.WORK,
             attempts=attempts,
@@ -451,7 +496,12 @@ def run_browser_tier(
                 started_monotonic=started_monotonic,
             )
         try:
-            with lease.timed(WallPhase.NAVIGATE):
+            navigate_phase = (
+                WallPhase.BYPASS
+                if strategy is NavigationMode.GOOGLE_GET_BYPASS
+                else WallPhase.NAVIGATE
+            )
+            with lease.timed(navigate_phase):
                 navigate(driver, target_url, strategy, step_budget)
             if (
                 blocked := _egress_block(listener, collector, target_url, request_id)
@@ -464,6 +514,17 @@ def run_browser_tier(
                     timeout_seconds=min(payload.wait_timeout_seconds, step_budget),
                 )
             if mid_wait is not None:
+                if _escalates_to_bypass(
+                    mid_wait,
+                    strategy,
+                    next_strategy,
+                    browser_step_budget_seconds(
+                        settings, started_monotonic, browser_ready_monotonic
+                    ),
+                ):
+                    _log_escalation(request_id, target_url, strategy, mid_wait)
+                    collector.reset()
+                    continue
                 return _surface_unclean(
                     target_url,
                     request_id=request_id,
@@ -481,6 +542,17 @@ def run_browser_tier(
             )
 
             if not assessment.is_clean:
+                if _escalates_to_bypass(
+                    assessment,
+                    strategy,
+                    next_strategy,
+                    browser_step_budget_seconds(
+                        settings, started_monotonic, browser_ready_monotonic
+                    ),
+                ):
+                    _log_escalation(request_id, target_url, strategy, assessment)
+                    collector.reset()
+                    continue
                 return _surface_unclean(
                     target_url,
                     request_id=request_id,

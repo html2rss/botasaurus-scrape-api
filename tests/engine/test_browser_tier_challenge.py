@@ -8,7 +8,14 @@ from unittest.mock import patch
 
 from app.config import get_settings
 from app.engine import ScraperEngine
-from app.schemas.enums import ErrorCategory, ExecutionMode, NavigationMode, TimeoutPhase
+from app.engine.work_lease import WorkLease
+from app.schemas.enums import (
+    ErrorCategory,
+    ExecutionMode,
+    NavigationMode,
+    TimeoutPhase,
+    WallPhase,
+)
 from app.schemas.response import ScrapeError
 from tests.support.factories import scrape_request
 from tests.support.fakes import FakeDriver, FakeDriverTab, FakeNetworkResponse
@@ -85,6 +92,38 @@ class _HardBlockDriver(_ScenarioDriver):
 class _SoftChallengeDriver(_ScenarioDriver):
     navigate_calls: ClassVar[int] = 0
     page_body = "<html><title>Just a moment...</title>cf-challenge</html>"
+
+
+class _EscalatingDriver(_ScenarioDriver):
+    """Challenge page on google_get; clean page once google_get_bypass runs."""
+
+    navigate_calls: ClassVar[int] = 0
+    challenge_html: ClassVar[str] = (
+        "<html><title>Just a moment...</title>cf-challenge</html>"
+    )
+    bypass_calls: ClassVar[int] = 0
+
+    @classmethod
+    def reset(cls) -> None:
+        super().reset()
+        cls.bypass_calls = 0
+
+    def google_get(self, *_args: object, **kwargs: Any) -> None:
+        self._navigate()
+        if kwargs.get("bypass_cloudflare"):
+            type(self).bypass_calls += 1
+            self.page_html = "<html><body>ok</body></html>"
+        else:
+            self.page_html = type(self).challenge_html
+
+
+class _DataDomeEscalatingDriver(_EscalatingDriver):
+    navigate_calls: ClassVar[int] = 0
+    bypass_calls: ClassVar[int] = 0
+    challenge_html = (
+        '<html><script src="https://geo.captcha-delivery.com/x.js"></script>'
+        "DataDome interstitial</html>"
+    )
 
 
 class BrowserTierBypassTests(unittest.TestCase):
@@ -167,18 +206,73 @@ class BrowserTierChallengeTests(unittest.TestCase):
         self.assertTrue(result.diagnostics.challenge.blocked)
         self.assertFalse(result.diagnostics.challenge.detected)
 
-    def test_challenge_fails_closed_without_strategy_retry(self) -> None:
+    def test_persistent_challenge_escalates_once_then_fails_closed(self) -> None:
         result = self._execute(
             _SoftChallengeDriver,
             navigation_mode=NavigationMode.AUTO,
             max_retries=2,
-            request_id="req-challenge-once",
+            request_id="req-challenge-persistent",
+        )
+        self.assertEqual(result.error_category, ErrorCategory.CHALLENGE_BLOCK)
+        self.assertEqual(result.diagnostics.attempts, 2)
+        self.assertEqual(_SoftChallengeDriver.navigate_calls, 2)
+        assert result.diagnostics.challenge is not None
+        self.assertTrue(result.diagnostics.challenge.detected)
+
+    def test_cloudflare_challenge_escalates_to_bypass_strategy(self) -> None:
+        _EscalatingDriver.reset()
+        payload = scrape_request(
+            execution_mode=ExecutionMode.BROWSER,
+            navigation_mode=NavigationMode.AUTO,
+            max_retries=2,
+        )
+        phases: list[WallPhase] = []
+        real_timed = WorkLease.timed
+
+        def spy(lease: WorkLease, phase: WallPhase) -> Any:
+            phases.append(phase)
+            return real_timed(lease, phase)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = ScraperEngine(settings=get_settings(), runtime_root=Path(tmp))
+            with (
+                patch("botasaurus.browser.Driver", _EscalatingDriver),
+                patch.object(WorkLease, "timed", spy),
+            ):
+                result = engine.execute(payload, request_id="req-escalate")
+        self.assertNotIsInstance(result, ScrapeError)
+        self.assertEqual(result.diagnostics.attempts, 2)
+        self.assertEqual(
+            result.diagnostics.strategy_used, NavigationMode.GOOGLE_GET_BYPASS
+        )
+        self.assertEqual(_EscalatingDriver.bypass_calls, 1)
+        self.assertIn(WallPhase.BYPASS, phases)
+
+    def test_datadome_challenge_does_not_escalate(self) -> None:
+        result = self._execute(
+            _DataDomeEscalatingDriver,
+            navigation_mode=NavigationMode.AUTO,
+            max_retries=2,
+            request_id="req-datadome",
         )
         self.assertEqual(result.error_category, ErrorCategory.CHALLENGE_BLOCK)
         self.assertEqual(result.diagnostics.attempts, 1)
-        self.assertEqual(_SoftChallengeDriver.navigate_calls, 1)
-        assert result.diagnostics.challenge is not None
-        self.assertTrue(result.diagnostics.challenge.detected)
+        self.assertEqual(_DataDomeEscalatingDriver.bypass_calls, 0)
+
+    def test_exhausted_budget_does_not_escalate(self) -> None:
+        with patch(
+            "app.engine.browser_tier.browser_step_budget_seconds",
+            side_effect=[30, 0],
+        ):
+            result = self._execute(
+                _EscalatingDriver,
+                navigation_mode=NavigationMode.AUTO,
+                max_retries=2,
+                request_id="req-no-budget",
+            )
+        self.assertEqual(result.error_category, ErrorCategory.CHALLENGE_BLOCK)
+        self.assertEqual(result.diagnostics.attempts, 1)
+        self.assertEqual(_EscalatingDriver.bypass_calls, 0)
 
     def test_unreadable_hung_surface_returns_challenge_block(self) -> None:
         _CleanTimeoutDriver.reset()
