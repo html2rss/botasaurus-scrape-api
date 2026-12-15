@@ -189,18 +189,25 @@ class BrowserTierBypassTests(unittest.TestCase):
     def test_settle_invokes_cloudflare_bypass_on_challenge(self) -> None:
         from unittest.mock import MagicMock
 
-        from app.engine.browser_tier import settle_page_state
+        from app.engine.executor import BotasaurusAttemptExecutor
         from app.engine.work_lease import WorkLease
         from app.infra.xhr_collector import XhrCollector
 
         driver = MagicMock()
         driver.page_html = "<title>Just a moment...</title>cf-challenge"
-        settle_page_state(
+        executor = BotasaurusAttemptExecutor(
             driver,
-            "https://example.com",
             XhrCollector("https://example.com"),
             WorkLease.tracking_only(),
+            scrape_request(url="https://example.com"),
         )
+        with patch("app.engine.executor.wait_for_readiness", return_value=None):
+            executor.run(
+                NavigationMode.GET,
+                5,
+                defers_bypass=lambda _: False,
+                egress_check=lambda: None,
+            )
         driver.detect_and_bypass_cloudflare.assert_called_once_with()
 
 
@@ -403,7 +410,7 @@ class BrowserTierChallengeTests(unittest.TestCase):
             with (
                 patch("botasaurus.browser.Driver", _CleanTimeoutDriver),
                 patch(
-                    "app.engine.browser_tier._inspect_assessment",
+                    "app.engine.executor.BotasaurusAttemptExecutor.inspect_failure",
                     return_value=None,
                 ),
             ):

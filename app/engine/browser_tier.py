@@ -3,7 +3,6 @@
 import errno
 import logging
 import time
-from collections.abc import Callable
 from urllib.parse import urlparse
 
 from app.config import Settings
@@ -12,29 +11,21 @@ from app.engine.budget import (
     elapsed_ms,
     is_timeout_exception,
 )
-from app.engine.driver_protocol import DriverProtocol
 from app.engine.engines import get_engine, resolve_engine_name
 from app.engine.envelope import TIMEOUT_ERROR_BY_PHASE, build_error, build_success
 from app.engine.session import ScrapeSession
 from app.engine.strategies import (
-    apply_scrolling,
     configure_driver,
-    harvest_xhr,
-    navigate,
     resolve_strategies,
-    wait_for_readiness,
 )
 from app.engine.warm_pool import DriverFingerprint
 from app.engine.work_lease import WorkLease
 from app.exceptions import BrowserTabUnavailableError
-from app.infra.cookies import driver_cookies
 from app.infra.detector import (
     UNREADABLE_SURFACE,
     ChallengeAssessment,
-    ChallengeDetector,
     describe_challenge,
 )
-from app.infra.metadata import MetadataResult, resolve_metadata
 from app.infra.runtime_stats import home_is_writable, tmp_free_bytes
 from app.infra.xhr_collector import XhrCollector
 from app.logging_config import get_logger, log_event
@@ -49,7 +40,6 @@ from app.schemas.request import ScrapeRequest
 from app.schemas.response import (
     ScrapeError,
     ScrapeSuccess,
-    XhrResponse,
     validation_error,
 )
 from app.security.egress_proxy import EgressListener, driver_listener
@@ -77,55 +67,6 @@ def _log_browser_boot_failed(
     )
 
 
-def _page_state(
-    driver: DriverProtocol,
-    target_url: str,
-    collector: XhrCollector,
-    lease: WorkLease,
-) -> tuple[str, MetadataResult, ChallengeAssessment]:
-    with lease.timed(WallPhase.HARVEST):
-        html = driver.page_html or ""
-        meta = resolve_metadata(collector.document, driver.current_url, target_url)
-        assessment = ChallengeDetector.detect(
-            html, meta.status_code, driver=driver, headers=meta.headers
-        )
-    return html, meta, assessment
-
-
-def settle_page_state(
-    driver: DriverProtocol,
-    target_url: str,
-    collector: XhrCollector,
-    lease: WorkLease,
-    *,
-    defers_bypass: Callable[[ChallengeAssessment], bool] | None = None,
-) -> tuple[str, MetadataResult, ChallengeAssessment, list[XhrResponse]]:
-    """Collect final page state, attempting one Cloudflare bypass on challenges.
-
-    ``defers_bypass`` names challenges the caller will hand to the bypass
-    strategy; for those the in-page bypass is skipped so one attempt never pays
-    for two bypasses, and the unclean assessment is returned as is.
-
-    XHR harvest runs exactly once per attempt, after any bypass, so the
-    consolidated pass captures post-bypass sub-resources.
-    """
-    html, meta, assessment = _page_state(driver, target_url, collector, lease)
-    if assessment.is_clean:
-        with lease.timed(WallPhase.HARVEST):
-            return html, meta, assessment, harvest_xhr(collector, driver)
-
-    if defers_bypass is not None and defers_bypass(assessment):
-        with lease.timed(WallPhase.HARVEST):
-            return html, meta, assessment, harvest_xhr(collector, driver)
-
-    with lease.timed(WallPhase.BYPASS):
-        driver.detect_and_bypass_cloudflare()
-    with lease.timed(WallPhase.HARVEST):
-        xhr_responses = harvest_xhr(collector, driver)
-    html, meta, assessment = _page_state(driver, target_url, collector, lease)
-    return html, meta, assessment, xhr_responses
-
-
 def _egress_block(
     listener: EgressListener | None,
     collector: XhrCollector,
@@ -139,27 +80,6 @@ def _egress_block(
     if reason is None:
         return None
     return validation_error(target_url, reason, request_id=request_id)
-
-
-def _inspect_assessment(
-    driver: DriverProtocol, collector: XhrCollector
-) -> ChallengeAssessment | None:
-    """Best-effort challenge assessment after a nav/timeout exception.
-
-    Lean path only: html + captured document response + driver signals.
-    Skips anything that can stall on a hung page.
-    """
-    try:
-        html = driver.page_html or ""
-        document = collector.document
-        return ChallengeDetector.detect(
-            html,
-            document.status_code if document else None,
-            driver=driver,
-            headers=document.headers if document else None,
-        )
-    except Exception:
-        return None
 
 
 def _challenge_block_error(
@@ -498,6 +418,7 @@ def run_browser_tier(
         execution_tier=ExecutionTier.BROWSER_DRIVER,
     )
 
+    executor = engine.new_executor(driver, collector, lease, payload)
     listener = driver_listener(driver)
     if listener is not None:
         # A warm spare's listener was built outside this request's context.
@@ -527,117 +448,27 @@ def run_browser_tier(
                 strategy=strategy,
                 started_monotonic=started_monotonic,
             )
-        try:
-            navigate_phase = (
-                WallPhase.BYPASS
-                if strategy is NavigationMode.GOOGLE_GET_BYPASS
-                else WallPhase.NAVIGATE
-            )
-            with lease.timed(navigate_phase):
-                navigate(driver, target_url, strategy, step_budget)
-            if (
-                blocked := _egress_block(listener, collector, target_url, request_id)
-            ) is not None:
-                return blocked
-            with lease.timed(WallPhase.WAIT):
-                mid_wait = wait_for_readiness(
-                    driver,
-                    selector=payload.wait_for_selector,
-                    timeout_seconds=min(payload.wait_timeout_seconds, step_budget),
+        result = executor.run(
+            strategy,
+            step_budget,
+            defers_bypass=lambda found, current=strategy, upcoming=next_strategy: (
+                _escalates_to_bypass(
+                    found,
+                    current,
+                    upcoming,
+                    browser_step_budget_seconds(
+                        settings, started_monotonic, browser_ready_monotonic
+                    ),
                 )
-            if mid_wait is not None:
-                step_left = browser_step_budget_seconds(
-                    settings, started_monotonic, browser_ready_monotonic
-                )
-                if _escalates_to_bypass(mid_wait, strategy, next_strategy, step_left):
-                    if (
-                        blocked := _begin_escalation(
-                            listener,
-                            collector,
-                            target_url,
-                            request_id,
-                            attempt=attempts,
-                            strategy=strategy,
-                            assessment=mid_wait,
-                            step_budget_left=step_left,
-                        )
-                    ) is not None:
-                        return blocked
-                    continue
-                return _surface_unclean(
-                    target_url,
-                    request_id=request_id,
-                    attempts=attempts,
-                    strategy=strategy,
-                    started_monotonic=started_monotonic,
-                    assessment=mid_wait,
-                )
-
-            if payload.scroll:
-                apply_scrolling(driver)
-
-            html, meta, assessment, xhr_responses = settle_page_state(
-                driver,
-                target_url,
-                collector,
-                lease,
-                defers_bypass=lambda found, current=strategy, upcoming=next_strategy: (
-                    _escalates_to_bypass(
-                        found,
-                        current,
-                        upcoming,
-                        browser_step_budget_seconds(
-                            settings, started_monotonic, browser_ready_monotonic
-                        ),
-                    )
-                ),
-            )
-
-            if not assessment.is_clean:
-                step_left = browser_step_budget_seconds(
-                    settings, started_monotonic, browser_ready_monotonic
-                )
-                if _escalates_to_bypass(assessment, strategy, next_strategy, step_left):
-                    if (
-                        blocked := _begin_escalation(
-                            listener,
-                            collector,
-                            target_url,
-                            request_id,
-                            attempt=attempts,
-                            strategy=strategy,
-                            assessment=assessment,
-                            step_budget_left=step_left,
-                        )
-                    ) is not None:
-                        return blocked
-                    continue
-                return _surface_unclean(
-                    target_url,
-                    request_id=request_id,
-                    attempts=attempts,
-                    strategy=strategy,
-                    started_monotonic=started_monotonic,
-                    assessment=assessment,
-                )
-
-            return build_success(
-                target_url,
-                request_id=request_id,
-                html=html,
-                final_url=meta.final_url,
-                status_code=meta.status_code,
-                headers=meta.headers,
-                metadata_error=meta.metadata_error,
-                attempts=attempts,
-                strategy_used=strategy,
-                render_ms=elapsed_ms(started_monotonic),
-                execution_tier=ExecutionTier.BROWSER_DRIVER,
-                assessment=assessment,
-                xhr_responses=xhr_responses,
-                cookies=driver_cookies(driver, target_url, meta.final_url),
-            )
-        except Exception as exc:
+            ),
+            egress_check=lambda: _egress_block(
+                listener, collector, target_url, request_id
+            ),
+        )
+        if result.blocked is not None:
+            return result.blocked
+        exc = result.exc
+        if exc is not None:
             log_event(
                 logger,
                 logging.WARNING,
@@ -653,52 +484,68 @@ def run_browser_tier(
                 blocked := _egress_block(listener, collector, target_url, request_id)
             ) is not None:
                 return blocked
-            assessment = _inspect_assessment(driver, collector)
-            # A real navigation timeout consumes the step budget, so escalation
-            # here only fires for fast or non-timeout exceptions.
-            if assessment is not None and not assessment.is_clean:
-                step_left = browser_step_budget_seconds(
-                    settings, started_monotonic, browser_ready_monotonic
-                )
-                if _escalates_to_bypass(assessment, strategy, next_strategy, step_left):
-                    if (
-                        blocked := _begin_escalation(
-                            listener,
-                            collector,
-                            target_url,
-                            request_id,
-                            attempt=attempts,
-                            strategy=strategy,
-                            assessment=assessment,
-                            step_budget_left=step_left,
-                        )
-                    ) is not None:
-                        return blocked
-                    continue
-            if assessment is None or not assessment.is_clean:
-                return _surface_unclean(
+            assessment = executor.inspect_failure()
+        else:
+            assessment = result.mid_wait or result.assessment
+            if assessment is not None and assessment.is_clean:
+                meta = result.meta
+                assert meta is not None
+                return build_success(
                     target_url,
                     request_id=request_id,
+                    html=result.html,
+                    final_url=meta.final_url,
+                    status_code=meta.status_code,
+                    headers=meta.headers,
+                    metadata_error=meta.metadata_error,
                     attempts=attempts,
-                    strategy=strategy,
-                    started_monotonic=started_monotonic,
-                    assessment=assessment or UNREADABLE_SURFACE,
+                    strategy_used=strategy,
+                    render_ms=elapsed_ms(started_monotonic),
+                    execution_tier=ExecutionTier.BROWSER_DRIVER,
+                    assessment=assessment,
+                    xhr_responses=result.xhr or [],
+                    cookies=result.cookies,
                 )
-            if has_more:
-                collector.reset()
+        if assessment is not None and not assessment.is_clean:
+            step_left = browser_step_budget_seconds(
+                settings, started_monotonic, browser_ready_monotonic
+            )
+            if _escalates_to_bypass(assessment, strategy, next_strategy, step_left):
+                if (
+                    blocked := _begin_escalation(
+                        listener,
+                        collector,
+                        target_url,
+                        request_id,
+                        attempt=attempts,
+                        strategy=strategy,
+                        assessment=assessment,
+                        step_budget_left=step_left,
+                    )
+                ) is not None:
+                    return blocked
                 continue
-
-            return _tier_exception_error(
+        if exc is None or assessment is None or not assessment.is_clean:
+            return _surface_unclean(
                 target_url,
                 request_id=request_id,
                 attempts=attempts,
                 strategy=strategy,
                 started_monotonic=started_monotonic,
-                exc=exc,
-                timeout_phase=(
-                    TimeoutPhase.WORK if is_timeout_exception(exc) else None
-                ),
+                assessment=assessment or UNREADABLE_SURFACE,
             )
+        if has_more:
+            collector.reset()
+            continue
+        return _tier_exception_error(
+            target_url,
+            request_id=request_id,
+            attempts=attempts,
+            strategy=strategy,
+            started_monotonic=started_monotonic,
+            exc=exc,
+            timeout_phase=TimeoutPhase.WORK if is_timeout_exception(exc) else None,
+        )
 
     return build_error(
         target_url,
