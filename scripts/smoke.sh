@@ -348,14 +348,15 @@ from pathlib import Path
 
 from app.engine.driver_protocol import close_driver, resolve_cdp_tab
 from app.infra.xhr_collector import XhrCollector
-from app.engine.warm_pool import DriverFingerprint, create_driver_from_fingerprint
+from app.engine.engines import create_driver
+from app.engine.warm_pool import DriverFingerprint
 from app.security.egress_proxy import driver_listener
 
 fingerprint = DriverFingerprint(
     headless=True, proxy=None, block_images=False, block_images_and_css=False,
     wait_for_complete_page_load=False, user_agent=None, window_size=None, lang=None,
 )
-driver = create_driver_from_fingerprint(fingerprint, Path(tempfile.mkdtemp(dir="/tmp")))
+driver = create_driver(fingerprint, Path(tempfile.mkdtemp(dir="/tmp")))
 try:
     listener = driver_listener(driver)
     assert listener is not None, "driver has no egress listener"
