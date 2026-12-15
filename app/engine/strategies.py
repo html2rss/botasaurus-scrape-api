@@ -190,6 +190,9 @@ _RESUME_ID_BASE = 1 << 30  # clear of the vendor's command ids
 class _ResumeReplies(Queue[dict[str, Any]]):
     """Reply queue that takes the replies to override resumes off the shared queue.
 
+    Relies on two vendor internals (pinned in ``test_driver_contract``): the
+    listener reads ``connection.queue`` afresh for every message, and
+    websocket-client's ``WebSocketApp`` sends thread-safely (``enable_multithread``).
     ``put`` runs on the CDP listener thread. Resume replies never reach a waiter,
     so nothing blocks and no other reply is consumed; an error reply is handed
     to ``on_rejected`` with the paused request's id and the error code (the
@@ -249,8 +252,8 @@ def scope_headers_to_origin(
             log_event(logger, logging.WARNING, "scoped_headers_failed", error=str(exc))
         # Runs on the CDP listener thread: waiting for the reply would deadlock.
         if override is not None:
+            resume_id = next(resume_counter)
             try:
-                resume_id = next(resume_counter)
                 replies.pending[resume_id] = event.request_id
                 command = next(
                     cdp.fetch.continue_request(event.request_id, headers=override)
@@ -258,6 +261,7 @@ def scope_headers_to_origin(
                 tab.websocket.send(json.dumps({"id": resume_id, **command}))
                 return
             except Exception as exc:
+                replies.pending.pop(resume_id, None)
                 log_event(
                     logger, logging.WARNING, "scoped_headers_failed", error=str(exc)
                 )
@@ -275,7 +279,10 @@ def scope_headers_to_origin(
             names=",".join(sorted(safe)),
             code=str(code),
         )
-        resume_plain(cdp.fetch.RequestId(request_id))
+        try:
+            resume_plain(cdp.fetch.RequestId(request_id))
+        except Exception as exc:
+            log_event(logger, logging.WARNING, "scoped_headers_failed", error=str(exc))
 
     resume_counter = itertools.count(_RESUME_ID_BASE)
     replies = _ResumeReplies(on_rejected)

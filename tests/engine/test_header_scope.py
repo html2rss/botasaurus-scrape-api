@@ -4,13 +4,13 @@ import tempfile
 import unittest
 from http.cookiejar import Cookie
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from unittest.mock import patch
 
 from app.config import get_settings
 from app.engine import ScraperEngine
 from app.engine.driver_protocol import DriverProtocol
-from app.engine.strategies import configure_driver
+from app.engine.strategies import _ResumeReplies, configure_driver  # pyright: ignore[reportPrivateUsage]
 from app.schemas.enums import ErrorCategory, TimeoutPhase
 from app.schemas.response import ScrapeError, ScrapeSuccess
 from tests.support.factories import scrape_request
@@ -102,6 +102,14 @@ class BrowserHeaderScopeTests(unittest.TestCase):
         self.assertIn("scoped_headers_rejected", output)
         self.assertIn("Accept-Language,X-Api-Key", output)
         self.assertNotIn("secret", output)
+
+    def test_other_replies_pass_through_the_resume_queue(self) -> None:
+        replies = _ResumeReplies(lambda request_id, code: None)
+        reply: dict[str, Any] = {"id": 7, "result": {}}
+
+        replies.put(reply)
+
+        self.assertIs(replies.get_nowait(), reply)
 
     def test_no_interception_without_headers(self) -> None:
         no_headers: tuple[dict[str, str] | None, ...] = (None, {})

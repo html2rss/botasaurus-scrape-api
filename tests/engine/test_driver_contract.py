@@ -1,5 +1,6 @@
 """Protocols must only declare members the real Botasaurus classes have."""
 
+import inspect
 import unittest
 from importlib import import_module
 from typing import get_protocol_members
@@ -27,6 +28,14 @@ class DriverContractTests(unittest.TestCase):
             if not hasattr(Tab, m) and not hasattr(probe, m)
         ]
         self.assertEqual(missing, [])
+
+    def test_listener_reads_queue_per_message_and_ws_sends_thread_safely(self) -> None:
+        listener = inspect.getsource(
+            import_module("botasaurus_driver.core.connection").Listener
+        )
+        self.assertIn("self.connection.queue.put(", listener)
+        app = inspect.getsource(import_module("websocket._app").WebSocketApp)
+        self.assertIn("enable_multithread=True", app)
 
 
 if __name__ == "__main__":
