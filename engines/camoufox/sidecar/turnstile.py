@@ -22,8 +22,7 @@ CALL_TIMEOUT_S = 5.0  # one Playwright call; the whole solve has its own budget
 THIN_TEXT_CHARS = 200
 
 # One round trip: interstitial title, widget present, a solved token, thin page text.
-_PROBE_JS = (
-    """() => ({
+_PROBE_JS = """() => ({
   interstitial: /^just a moment/i.test(document.title),
   widget: !!document.querySelector(
     '.cf-turnstile, [name="cf-turnstile-response"], script[src*="challenges.cloudflare.com"]'),
