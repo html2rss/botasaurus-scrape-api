@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 from pydantic import AfterValidator, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.schemas.enums import EngineName
+
 
 def _parse_env_bool(value: object) -> bool:
     if isinstance(value, bool):
@@ -87,6 +89,9 @@ class Settings(BaseSettings):
         default=60,
         ge=0,
         validation_alias="SCRAPE_RUNTIME_STATS_INTERVAL_SECONDS",
+    )
+    default_engine: EngineName = Field(
+        default=EngineName.BOTASAURUS, validation_alias="SCRAPE_ENGINE"
     )
     log_format: LogFormat = Field(default=LogFormat.TEXT, validation_alias="LOG_FORMAT")
     runtime_root: Path = Field(default=Path("/tmp/scrape"))

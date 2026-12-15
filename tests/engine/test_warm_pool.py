@@ -7,11 +7,14 @@ import tempfile
 import threading
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from typing import cast
 
 from app.engine.warm_pool import DriverFingerprint, WarmDriverPool
 from app.infra.cgroup import cgroup_memory_under_pressure
 from app.logging_config import get_logger
+from app.schemas.enums import EngineName
 from tests.support.factories import scrape_request
 from tests.support.fakes import HealthCheckStub, TrackingDriver
 
@@ -116,6 +119,19 @@ class WarmPoolTests(unittest.TestCase):
         pool.notify_scrape_finished(fp)
         self._wait_spare(pool)
         self.assertEqual(self.built[0].state.navigation, [])
+        pool.shutdown()
+
+    def test_spare_is_never_handed_to_another_engine(self) -> None:
+        pool = self._pool()
+        fp = _fp()
+        # A second engine arrives in S2; a foreign name stands in until then.
+        other = replace(fp, engine=cast(EngineName, "other"))
+        self.assertNotEqual(fp.fingerprint_hash, other.fingerprint_hash)
+        pool.notify_scrape_finished(fp)
+        self._wait_spare(pool)
+
+        self.assertIsNone(pool.take(other))
+        self.assertIsNotNone(pool.take(fp))
         pool.shutdown()
 
     def test_take_hit_miss_and_one_shot(self) -> None:

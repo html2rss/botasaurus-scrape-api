@@ -12,7 +12,8 @@ from app.api.errors import register_exception_handlers
 from app.api.openapi import configure_openapi
 from app.config import Settings, get_settings
 from app.engine import ScraperEngine
-from app.engine.warm_pool import WarmDriverPool, create_driver_from_fingerprint
+from app.engine.engines import create_driver
+from app.engine.warm_pool import WarmDriverPool
 from app.infra.runtime_stats import RuntimeStatsReporter, run_runtime_preflight
 from app.infra.sentry import flush_sentry, setup_sentry
 from app.infra.version import botasaurus_version
@@ -36,7 +37,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 min_refill_seconds=float(
                     resolved_settings.scrape_prewarm_min_refill_seconds
                 ),
-                driver_factory=create_driver_from_fingerprint,
+                driver_factory=create_driver,
             )
         app.state.engine = engine
         app.state.executor = ThreadPoolExecutor(

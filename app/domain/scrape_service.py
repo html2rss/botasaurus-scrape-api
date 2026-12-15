@@ -110,6 +110,7 @@ def _emit_scrape_finished(
         timeout_phase=timeout_phase,
         attempts=diagnostics.attempts,
         warm_hit=snapshot.warm_hit,
+        engine=snapshot.engine,
         cookies_sent=bool(payload.cookies),
         proxy_configured=bool(payload.proxy),
         marker=challenge.marker if challenge else None,

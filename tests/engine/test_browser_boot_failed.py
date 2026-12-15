@@ -43,7 +43,7 @@ class BrowserBootFailedTests(unittest.TestCase):
             try:
                 with (
                     patch(
-                        "app.engine.browser_tier.create_driver_from_fingerprint",
+                        "app.engine.engines.BotasaurusEngine.create_driver",
                         side_effect=RuntimeError("Failed to connect to Chrome URL"),
                     ),
                     patch(
@@ -119,7 +119,7 @@ class BrowserBootFailedTests(unittest.TestCase):
             try:
                 with (
                     patch(
-                        "app.engine.browser_tier.create_driver_from_fingerprint",
+                        "app.engine.engines.BotasaurusEngine.create_driver",
                         return_value=driver,
                     ),
                     session,
