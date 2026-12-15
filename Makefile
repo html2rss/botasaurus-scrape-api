@@ -1,4 +1,4 @@
-.PHONY: test build serve health scrape-example smoke lint lintfix check ready openapi openapi-verify spectral typecheck
+.PHONY: replay test build serve health scrape-example smoke lint lintfix check ready openapi openapi-verify spectral typecheck
 
 .DEFAULT_GOAL := check
 
@@ -70,3 +70,8 @@ scrape-example:
 
 smoke:
 	./scripts/smoke.sh
+
+# Wall-time replay over scripts/replay_urls.txt against the built image (cold + warm).
+REPLAY_SUMMARY ?= replay-summary.json
+replay: build
+	$(PYTHON) scripts/bench_scrape.py --replay --image $(IMAGE) --summary $(REPLAY_SUMMARY)

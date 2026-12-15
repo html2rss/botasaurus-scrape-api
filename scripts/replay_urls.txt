@@ -1,0 +1,11 @@
+# Fixed replay set: listing/index pages on the top production hosts by wall time.
+https://www.csiro.au/en/news/All
+https://www.who.int/news
+https://support.apple.com/en-us/100100
+https://apnews.com/hub/technology
+https://investor.asml.com/news-releases
+https://www.scoperatings.com/research
+https://ethz.ch/en/news-and-events/eth-news/news.html
+https://www.thoughtworks.com/insights
+https://ai.meta.com/blog/
+https://group.vattenfall.com/press-and-media/news--press-releases
