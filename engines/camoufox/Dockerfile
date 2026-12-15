@@ -21,6 +21,7 @@ RUN apt-get update \
         libdbus-glib-1-2 \
         libgtk-3-0 \
         libx11-xcb1 \
+        tini \
         xvfb \
     && rm -rf /var/lib/apt/lists/*
 
@@ -57,7 +58,8 @@ RUN useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin appuser
 USER 1000:1000
 
 EXPOSE 8080
-# Run read-only: --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:size=256m
+# tini is PID 1 (reaps Firefox and Xvfb children). Run read-only: --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:size=256m
 HEALTHCHECK --interval=15s --timeout=3s --start-period=30s \
     CMD ["python", "-c", "import urllib.request,sys; sys.exit(urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2).status != 200)"]
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["python", "-m", "sidecar.main"]

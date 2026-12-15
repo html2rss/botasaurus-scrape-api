@@ -14,6 +14,9 @@ class Settings:
     # The browser's own (non-context) traffic goes here; nothing listens, so it goes nowhere.
     deny_proxy_url: str = "http://127.0.0.1:9"
     bypass_settle_s: float = 4.0
+    # Wall-clock allowance beyond step_budget_s for the whole render, and for closing a context.
+    grace_s: float = 5.0
+    close_timeout_s: float = 5.0
 
     @classmethod
     def from_env(cls) -> Settings:

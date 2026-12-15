@@ -6,11 +6,22 @@ requests aimed at loopback or at the sidecar control port are logged and refused
 """
 
 import asyncio
+import base64
 import os
 from urllib.parse import urlsplit
 
 PORT = int(os.environ.get("PORT", "8001"))
 CONTROL = os.environ.get("CONTROL_HOSTPORT", "")  # "<sidecar-ip>:8080"
+EXPECTED_AUTH = (
+    "Basic " + base64.b64encode(os.environ["PROXY_CREDENTIAL"].encode()).decode()
+)  # "user:secret"
+
+ISOLATION_PAGE = b"""<html><body><script>
+const before = document.cookie + "|" + localStorage.getItem("iso");
+document.cookie = "iso=value-from-render; path=/";
+localStorage.setItem("iso", "value-from-render");
+document.body.textContent = "seen:" + before;
+</script></body></html>"""
 
 PAGE = b"""<html><body><h1 id=t>proxied-by-smoke</h1><script>
 const q = new URLSearchParams(location.search);
@@ -28,21 +39,37 @@ def refused(target: str) -> bool:
     return host in ("127.0.0.1", "localhost", "::1") or parts.netloc == CONTROL
 
 
+def header(head: bytes, name: str) -> str:
+    prefix = name.lower() + ":"
+    for line in head.split(b"\r\n")[1:]:
+        text = line.decode(errors="replace")
+        if text.lower().startswith(prefix):
+            return text.split(":", 1)[1].strip()
+    return ""
+
+
 async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     try:
         head = await reader.readuntil(b"\r\n\r\n")
         method, target, *_ = head.split(b"\r\n")[0].decode().split()
-        print(f"{method} {target}", flush=True)
-        if method == "CONNECT":
+        authed = header(head, "Proxy-Authorization") == EXPECTED_AUTH
+        print(f"{method} {target} auth={'ok' if authed else 'none'}", flush=True)
+        if not authed:
+            writer.write(
+                b"HTTP/1.1 407 Proxy Authentication Required\r\n"
+                b'Proxy-Authenticate: Basic realm="smoke"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
+            )
+        elif method == "CONNECT":
             writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
         elif refused(target):
             writer.write(
                 b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             )
         else:
+            page = ISOLATION_PAGE if urlsplit(target).hostname == "iso.test" else PAGE
             writer.write(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s"
-                % (len(PAGE), PAGE)
+                % (len(page), page)
             )
         await writer.drain()
     finally:

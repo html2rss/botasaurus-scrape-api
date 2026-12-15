@@ -4,8 +4,11 @@ from typing import cast
 from pydantic import ValidationError
 
 from render_contract import (
+    CONTRACT_VERSION,
     HEALTH_PATH,
+    MAX_STEP_BUDGET_S,
     RENDER_PATH,
+    HealthResponse,
     RenderError,
     RenderRequest,
     RenderResponse,
@@ -92,3 +95,28 @@ class RenderContractTest(unittest.TestCase):
     def test_error_kind_is_closed(self) -> None:
         with self.assertRaises(ValidationError):
             RenderError.model_validate({"kind": "weird", "phase": "navigate"})
+
+
+class RenderContractBoundsTest(unittest.TestCase):
+    def test_url_must_be_http_or_https(self) -> None:
+        for bad in (
+            "file:///etc/passwd",
+            "ftp://x/",
+            "javascript:alert(1)",
+            "about:blank",
+            "//x/y",
+        ):
+            with self.assertRaises(ValidationError, msg=bad):
+                RenderRequest.model_validate({**_request(), "url": bad})
+        for good in ("http://a.test/", "https://a.test/x?y=1"):
+            RenderRequest.model_validate({**_request(), "url": good})
+
+    def test_step_budget_is_capped(self) -> None:
+        with self.assertRaises(ValidationError):
+            RenderRequest.model_validate(
+                {**_request(), "step_budget_s": MAX_STEP_BUDGET_S + 1}
+            )
+        RenderRequest.model_validate({**_request(), "step_budget_s": MAX_STEP_BUDGET_S})
+
+    def test_health_response_carries_contract_version(self) -> None:
+        self.assertEqual(HealthResponse(status="ok").contract_version, CONTRACT_VERSION)

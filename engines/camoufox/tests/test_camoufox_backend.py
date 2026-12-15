@@ -40,6 +40,20 @@ class LaunchKwargsTest(unittest.TestCase):
         self.assertEqual(k["proxy"], {"server": "http://p:1", "bypass": ""})
         self.assertNotIn("user_agent", k)
 
+    def test_proxy_credentials_travel_apart_from_the_server_url(self) -> None:
+        k = context_kwargs(
+            request(proxy_url="http://us%40er:p%3Aw@proxy.internal:3128")
+        )
+        self.assertEqual(
+            k["proxy"],
+            {
+                "server": "http://proxy.internal:3128",
+                "bypass": "",
+                "username": "us@er",
+                "password": "p:w",
+            },
+        )
+
     def test_context_maps_window_lang_timezone(self) -> None:
         k = context_kwargs(
             request(

@@ -2,14 +2,23 @@
 
 Importable on Python 3.14 (sidecar) and 3.15 (API); depends only on pydantic.
 Policy (budgets, escalation, SSRF, challenge detection) stays in the API.
+
+Rollout order: deploy the API (the contract consumer) before the sidecar. Every
+model forbids extra fields, responses included, so a sidecar that adds a response
+field would be rejected by an API still on the older contract. Additive changes ship
+to the API first; the sidecar starts emitting them only afterwards. Breaking changes
+get a new path version (`/v2/render`) served next to this one.
 """
 
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 RENDER_PATH = "/v1/render"
 HEALTH_PATH = "/healthz"
+CONTRACT_VERSION = "1"
+MAX_STEP_BUDGET_S = 120.0
 
 Strategy = Literal["get", "google_get", "google_get_bypass"]
 WaitUntil = Literal["commit", "domcontentloaded", "load", "networkidle"]
@@ -66,11 +75,18 @@ class BrowserContextOptions(_Model):
 class RenderRequest(_Model):
     url: str = Field(min_length=1)
     strategy: Strategy = "get"
-    step_budget_s: float = Field(default=30.0, gt=0)
+    step_budget_s: float = Field(default=30.0, gt=0, le=MAX_STEP_BUDGET_S)
     wait: WaitSpec | None = None
     scroll: bool = False
     harvest_xhr: bool = False
     context: BrowserContextOptions
+
+    @field_validator("url")
+    @classmethod
+    def _http_only(cls, value: str) -> str:
+        if urlsplit(value).scheme not in ("http", "https"):
+            raise ValueError("url must be http or https")
+        return value
 
 
 class DocumentInfo(_Model):
@@ -113,3 +129,8 @@ class RenderResponse(_Model):
     phase_ms: PhaseMs = Field(default_factory=PhaseMs)
     signals: RenderSignals = Field(default_factory=RenderSignals)
     error: RenderError | None = None
+
+
+class HealthResponse(_Model):
+    status: Literal["ok", "unhealthy"]
+    contract_version: str = CONTRACT_VERSION

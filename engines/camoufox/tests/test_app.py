@@ -6,7 +6,14 @@ from fastapi.testclient import TestClient
 from sidecar.app import create_app
 from sidecar.settings import Settings
 
-from render_contract import PhaseMs, RenderRequest, RenderResponse, RenderSignals
+from render_contract import (
+    CONTRACT_VERSION,
+    PhaseMs,
+    RenderError,
+    RenderRequest,
+    RenderResponse,
+    RenderSignals,
+)
 
 
 def payload(**context: Any) -> dict[str, Any]:
@@ -21,6 +28,8 @@ class FakeBackend:
         self.started = self.closed = False
         self.requests: list[RenderRequest] = []
         self.gate: asyncio.Event | None = None
+        self.healthy = True
+        self.result_error: RenderError | None = None
 
     async def start(self) -> None:
         self.started = True
@@ -28,8 +37,13 @@ class FakeBackend:
     async def close(self) -> None:
         self.closed = True
 
+    def is_healthy(self) -> bool:
+        return self.healthy
+
     async def render(self, request: RenderRequest) -> RenderResponse:
         self.requests.append(request)
+        if self.result_error:
+            return RenderResponse(error=self.result_error)
         if self.gate:
             await self.gate.wait()
         return RenderResponse(
@@ -48,10 +62,40 @@ class AppTest(unittest.TestCase):
         self.settings = Settings(max_concurrency=1)
         self.app = create_app(self.backend, self.settings)
 
+    def test_healthz_reports_contract_version_and_503_when_unhealthy(self) -> None:
+        with TestClient(self.app) as client:
+            ok = client.get("/healthz")
+            self.assertEqual(
+                ok.json(), {"status": "ok", "contract_version": CONTRACT_VERSION}
+            )
+            self.backend.healthy = False
+            bad = client.get("/healthz")
+        self.assertEqual(bad.status_code, 503)
+        self.assertEqual(bad.json()["status"], "unhealthy")
+
+    def test_422_body_never_echoes_input(self) -> None:
+        secret = "s3cr3t-pw"
+        body = {
+            "url": "ftp://x/",
+            "context": {"proxy_url": f"http://user:{secret}@p:1"},
+        }
+        with TestClient(self.app) as client:
+            r = client.post("/v1/render", json=body)
+        self.assertEqual(r.status_code, 422)
+        self.assertNotIn(secret, r.text)
+        self.assertNotIn("input", r.text)
+
+    def test_backend_overloaded_maps_to_429(self) -> None:
+        self.backend.result_error = RenderError(kind="overloaded", phase="queue")
+        with TestClient(self.app) as client:
+            r = client.post("/v1/render", json=payload())
+        self.assertEqual(r.status_code, 429)
+        self.assertEqual(r.json()["error"]["kind"], "overloaded")
+
     def test_lifespan_starts_and_closes_backend(self) -> None:
         with TestClient(self.app) as client:
             self.assertTrue(self.backend.started)
-            self.assertEqual(client.get("/healthz").json(), {"status": "ok"})
+            self.assertEqual(client.get("/healthz").status_code, 200)
         self.assertTrue(self.backend.closed)
 
     def test_render_returns_contract_response(self) -> None:

@@ -1,6 +1,12 @@
-"""Loopback canary inside the sidecar container: any hit is a direct (unproxied) request."""
+"""Loopback canary inside the sidecar container: any hit is a direct (unproxied) request.
+
+Listens on 127.0.0.1 and ::1 (when the container has IPv6 loopback) and writes READY
+once every listener is bound.
+"""
 
 import http.server
+import socket
+import threading
 
 LOG = "/tmp/direct-hits.log"
 
@@ -18,5 +24,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class V6Server(http.server.ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
 open(LOG, "w").close()
-http.server.ThreadingHTTPServer(("127.0.0.1", 8999), Handler).serve_forever()
+servers: list[http.server.HTTPServer] = [
+    http.server.ThreadingHTTPServer(("127.0.0.1", 8999), Handler)
+]
+try:
+    servers.append(V6Server(("::1", 8999), Handler))
+except OSError as exc:
+    print(f"no ::1 listener: {exc}", flush=True)
+for server in servers:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+with open("/tmp/canary-ready", "w") as f:
+    f.write(",".join(str(s.server_address[0]) for s in servers))
+threading.Event().wait()

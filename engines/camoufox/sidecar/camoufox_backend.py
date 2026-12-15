@@ -4,11 +4,18 @@ One long-lived browser, a fresh context per render (closed in `finally`). Every
 context carries the request's proxy; a proxyless context would reach loopback
 directly, so none is ever created. The browser itself launches with a deny proxy
 so its own non-context traffic goes nowhere.
+
+Budget: the whole render, every await inside it included, runs under one
+`asyncio.timeout(step_budget_s + grace_s)`. Closing the context is bounded
+separately; a context that will not close forces a browser restart.
 """
 
 import asyncio
+import logging
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from render_contract import (
     DocumentInfo,
@@ -20,11 +27,19 @@ from render_contract import (
     XhrRecord,
 )
 from render_contract.v1 import ErrorPhase
+from sidecar.redact import redact
 from sidecar.routing import origin_matches, referer_for, should_block
 from sidecar.settings import Settings
 
+log = logging.getLogger("sidecar")
+
+# Returns (browser, async closer). Injected in tests; camoucat in production.
+Launcher = Callable[[], Awaitable[tuple[Any, Callable[[], Awaitable[None]]]]]
+
 _CRASH_MARKERS = ("crash", "closed", "disconnected")
 _XHR_BODY_LIMIT = 1_000_000
+_XHR_READ_TIMEOUT_S = 5.0
+_LAUNCH_TIMEOUT_S = 60.0
 
 
 def launch_kwargs(settings: Settings) -> dict[str, Any]:
@@ -38,9 +53,40 @@ def launch_kwargs(settings: Settings) -> dict[str, Any]:
     }
 
 
+def camoucat_launcher(settings: Settings) -> Launcher:
+    async def launch() -> tuple[Any, Callable[[], Awaitable[None]]]:
+        from camoucat import (
+            AsyncCamoucat,  # lazy: heavy, and absent from the API's environment
+        )
+
+        manager = AsyncCamoucat(**launch_kwargs(settings))
+        browser = await manager.__aenter__()
+
+        async def close() -> None:
+            await manager.__aexit__(None, None, None)
+
+        return browser, close
+
+    return launch
+
+
+def proxy_options(proxy_url: str) -> dict[str, str]:
+    """Playwright proxy dict: credentials travel as username/password, never inside `server`."""
+    parts = urlsplit(proxy_url)
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    server = f"{parts.scheme}://{host}" + (f":{parts.port}" if parts.port else "")
+    options = {"server": server, "bypass": ""}
+    if parts.username:
+        options["username"] = unquote(parts.username)
+        options["password"] = unquote(parts.password or "")
+    return options
+
+
 def context_kwargs(request: RenderRequest) -> dict[str, Any]:
     c = request.context
-    kwargs: dict[str, Any] = {"proxy": {"server": c.proxy_url, "bypass": ""}}
+    kwargs: dict[str, Any] = {"proxy": proxy_options(c.proxy_url)}
     if c.window_size:
         kwargs["viewport"] = {
             "width": c.window_size.width,
@@ -57,6 +103,16 @@ def _ms(start: float) -> int:
     return int((time.monotonic() - start) * 1000)
 
 
+class _Overloaded(Exception):
+    pass
+
+
+class _Tracker:
+    """Which phase the render is in, so a budget timeout can name it."""
+
+    phase: ErrorPhase = "navigate"
+
+
 class _PhaseError(Exception):
     def __init__(self, kind: str, phase: ErrorPhase, message: str) -> None:
         super().__init__(message)
@@ -64,13 +120,24 @@ class _PhaseError(Exception):
 
 
 class CamoufoxBackend:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, launcher: Launcher | None = None) -> None:
         self._settings = settings
-        self._manager: Any = None
+        self._launcher = launcher or camoucat_launcher(settings)
         self._browser: Any = None
+        self._closer: Callable[[], Awaitable[None]] | None = None
         self._renders = 0
         self._active = 0
+        self._draining = False  # no new renders; restart once the active ones finish
+        self._restarting = False
         self._lock = asyncio.Lock()
+
+    def is_healthy(self) -> bool:
+        if self._restarting or self._browser is None:
+            return False
+        try:
+            return bool(self._browser.is_connected())
+        except Exception:
+            return False
 
     async def start(self) -> None:
         async with self._lock:
@@ -81,78 +148,102 @@ class CamoufoxBackend:
             await self._shutdown()
 
     async def _launch(self) -> None:
-        from camoucat import (
-            AsyncCamoucat,
-        )  # lazy: heavy, and absent from the API's environment
-
-        self._manager = AsyncCamoucat(**launch_kwargs(self._settings))
-        self._browser = await self._manager.__aenter__()
+        self._browser, self._closer = await asyncio.wait_for(
+            self._launcher(), _LAUNCH_TIMEOUT_S
+        )
         self._renders = 0
 
     async def _shutdown(self) -> None:
-        manager, self._manager, self._browser = self._manager, None, None
-        if manager is not None:
+        closer, self._closer, self._browser = self._closer, None, None
+        if closer is not None:
             try:
-                await manager.__aexit__(None, None, None)
+                await asyncio.wait_for(closer(), self._settings.close_timeout_s)
             except Exception:
-                pass
+                log.warning("browser shutdown failed; continuing with restart")
+
+    async def _restart(self) -> None:
+        """Caller holds the lock and no render is active."""
+        self._restarting = True
+        try:
+            await self._shutdown()
+            await self._launch()
+            self._draining = False
+        finally:
+            self._restarting = False
 
     async def _acquire(self) -> Any:
         async with self._lock:
-            dead = self._browser is None or not self._browser.is_connected()
-            worn = (
-                self._renders >= self._settings.restart_after_renders
-                and self._active == 0
-            )
-            if dead or worn:
-                await self._shutdown()
-                await self._launch()
+            if (
+                self._browser is None
+                or not self.is_healthy()
+                or self._renders >= self._settings.restart_after_renders
+            ):
+                self._draining = True
+            if self._draining:
+                if self._active > 0:
+                    raise _Overloaded
+                await self._restart()
             self._renders += 1
             self._active += 1
             return self._browser
 
+    async def _release(self) -> None:
+        async with self._lock:
+            self._active -= 1
+            if self._draining and self._active == 0:
+                try:
+                    await self._restart()
+                except Exception:
+                    log.warning("browser restart failed; next render retries")
+
+    async def _close_context(self, context: Any, proxy_url: str) -> None:
+        try:
+            await asyncio.wait_for(context.close(), self._settings.close_timeout_s)
+        except Exception as exc:
+            log.warning(
+                "context close failed; restarting browser: %s",
+                redact(f"{type(exc).__name__}: {exc}", proxy_url),
+            )
+            self._draining = True
+
     async def render(self, request: RenderRequest) -> RenderResponse:
+        proxy_url = request.context.proxy_url
         phase_ms = PhaseMs()
         bypass = request.strategy == "google_get_bypass"
         signals = RenderSignals(bypass_supported=False, bypass_attempted=bypass)
+
+        def failure(kind: str, phase: ErrorPhase, message: str) -> RenderResponse:
+            error = RenderError(
+                kind=kind, phase=phase, message=redact(message, proxy_url)[:200]
+            )  # type: ignore[arg-type]
+            return RenderResponse(phase_ms=phase_ms, signals=signals, error=error)
+
         try:
             browser = await self._acquire()
+        except _Overloaded:
+            return failure("overloaded", "queue", "browser is restarting")
         except Exception as exc:
-            return RenderResponse(
-                phase_ms=phase_ms,
-                signals=signals,
-                error=RenderError(
-                    kind="crashed", phase="navigate", message=str(exc)[:200]
-                ),
-            )
+            return failure("crashed", "navigate", str(exc))
+        tracker = _Tracker()
         context = None
         try:
-            context = await browser.new_context(**context_kwargs(request))
-            return await self._render_in(context, request, phase_ms, signals)
+            async with asyncio.timeout(request.step_budget_s + self._settings.grace_s):
+                context = await browser.new_context(**context_kwargs(request))
+                return await self._render_in(
+                    context, request, phase_ms, signals, tracker
+                )
         except _PhaseError as exc:
-            return RenderResponse(
-                phase_ms=phase_ms,
-                signals=signals,
-                error=RenderError(
-                    kind=exc.kind, phase=exc.phase, message=str(exc)[:200]
-                ),  # type: ignore[arg-type]
-            )
+            return failure(exc.kind, exc.phase, str(exc))
+        except TimeoutError:
+            return failure("timeout", tracker.phase, "render exceeded its budget")
         except Exception as exc:
-            return RenderResponse(
-                phase_ms=phase_ms,
-                signals=signals,
-                error=RenderError(
-                    kind=_kind_of(exc), phase="navigate", message=str(exc)[:200]
-                ),
-            )
+            return failure(_kind_of(exc), tracker.phase, str(exc))
         finally:
-            if context is not None:
-                try:
-                    await context.close()
-                except Exception:
-                    pass
-            async with self._lock:
-                self._active -= 1
+            try:
+                if context is not None:
+                    await self._close_context(context, proxy_url)
+            finally:
+                await self._release()
 
     async def _render_in(
         self,
@@ -160,6 +251,7 @@ class CamoufoxBackend:
         request: RenderRequest,
         phase_ms: PhaseMs,
         signals: RenderSignals,
+        tracker: _Tracker,
     ) -> RenderResponse:
         c = request.context
         deadline = time.monotonic() + request.step_budget_s
@@ -195,6 +287,7 @@ class CamoufoxBackend:
             raise _PhaseError(_kind_of(exc), "navigate", str(exc)) from exc
         phase_ms.navigate = _ms(t)
 
+        tracker.phase = "wait"
         t = time.monotonic()
         try:
             if request.wait:
@@ -203,21 +296,21 @@ class CamoufoxBackend:
                     timeout=min(request.wait.timeout_s * 1000, remaining_ms()),
                 )
             if request.scroll:
-                await page.evaluate(
-                    "async()=>{for(let i=0;i<5;i++){window.scrollBy(0,innerHeight);await new Promise(r=>setTimeout(r,200))}}"
-                )
+                await page.evaluate(_SCROLL_JS)
         except Exception as exc:
             phase_ms.wait = _ms(t)
             raise _PhaseError(_kind_of(exc), "wait", str(exc)) from exc
         phase_ms.wait = _ms(t)
 
         if signals.bypass_attempted:
+            tracker.phase = "bypass"
             t = time.monotonic()
             await asyncio.sleep(
                 min(self._settings.bypass_settle_s, remaining_ms() / 1000)
             )
             phase_ms.bypass = _ms(t)
 
+        tracker.phase = "harvest"
         t = time.monotonic()
         try:
             html = await page.content()
@@ -243,6 +336,9 @@ class CamoufoxBackend:
             phase_ms=phase_ms,
             signals=signals,
         )
+
+
+_SCROLL_JS = "async()=>{for(let i=0;i<5;i++){window.scrollBy(0,innerHeight);await new Promise(r=>setTimeout(r,200))}}"
 
 
 def _kind_of(exc: BaseException) -> str:
@@ -306,7 +402,9 @@ async def _abort(route: Any) -> None:
 async def _xhr_record(response: Any) -> XhrRecord:
     body: str | None
     try:
-        body = (await response.text())[:_XHR_BODY_LIMIT]
+        body = (await asyncio.wait_for(response.text(), _XHR_READ_TIMEOUT_S))[
+            :_XHR_BODY_LIMIT
+        ]
     except Exception:
         body = None
     return XhrRecord(
