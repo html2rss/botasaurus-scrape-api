@@ -5,8 +5,10 @@ Every member is verified against the real ``Driver``/``Tab`` classes in
 """
 
 import logging
+import time
 from typing import Any, Protocol
 
+from app.engine.budget import TAB_APPEAR_POLL_SECONDS, TAB_APPEAR_WAIT_SECONDS
 from app.logging_config import get_logger, log_event
 from app.security.egress_proxy import release_driver
 
@@ -92,29 +94,34 @@ def resolve_cdp_tab(driver: DriverProtocol) -> TabProtocol | None:
 
     ``Browser.update_targets`` can register a page as a bare ``Connection``
     (no CDP event API) before ``TargetCreated`` adds its ``Tab``, and
-    ``get_first_tab`` returns the first. Only a ``Tab`` is returned; the real
-    one is found among ``browser.targets`` or the result is ``None``.
+    ``get_first_tab`` returns the first. Only a ``Tab`` is returned: the real
+    one is polled for among ``browser.targets`` for ``TAB_APPEAR_WAIT_SECONDS``,
+    then the result is ``None``.
     """
     from botasaurus_driver.core.connection import Connection
     from botasaurus_driver.core.tab import Tab
 
-    try:
-        tab = driver._tab  # pyright: ignore[reportPrivateUsage]
-        if not isinstance(tab, Connection) or isinstance(tab, Tab):
-            return tab
-        for target in driver._browser.targets:  # pyright: ignore[reportPrivateUsage]
-            if isinstance(target, Tab) and target.target.type_ == "page":
-                return target
-    except StopIteration as exc:
-        logger.debug("driver_tab_unavailable error=%s", exc)
-        return None
-    except RuntimeError as exc:
-        if _STOPITERATION_RUNTIME not in str(exc):
-            raise
-        logger.debug("driver_tab_unavailable error=%s", exc)
-        return None
-    logger.debug("driver_tab_unavailable error=no Tab among page targets")
-    return None
+    deadline = time.monotonic() + TAB_APPEAR_WAIT_SECONDS
+    while True:
+        try:
+            tab = driver._tab  # pyright: ignore[reportPrivateUsage]
+            if not isinstance(tab, Connection) or isinstance(tab, Tab):
+                return tab
+            for target in driver._browser.targets:  # pyright: ignore[reportPrivateUsage]
+                if isinstance(target, Tab) and target.target.type_ == "page":
+                    return target
+        except StopIteration as exc:
+            logger.debug("driver_tab_unavailable error=%s", exc)
+            return None
+        except RuntimeError as exc:
+            if _STOPITERATION_RUNTIME not in str(exc):
+                raise
+            logger.debug("driver_tab_unavailable error=%s", exc)
+            return None
+        if time.monotonic() >= deadline:
+            logger.debug("driver_tab_unavailable error=no Tab among page targets")
+            return None
+        time.sleep(TAB_APPEAR_POLL_SECONDS)
 
 
 def close_driver(driver: DriverProtocol) -> None:

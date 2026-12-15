@@ -4,6 +4,7 @@ import unittest
 from importlib import import_module
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import patch
 
 from app.engine.driver_protocol import DriverProtocol, resolve_cdp_tab
 
@@ -38,9 +39,24 @@ class ResolveCdpTabTests(unittest.TestCase):
         driver = _Driver([_bare_connection(), tab])
         self.assertIs(resolve_cdp_tab(cast(DriverProtocol, driver)), tab)
 
+    def test_waits_for_the_tab_to_appear(self) -> None:
+        tab = _page_tab()
+        targets: list[Any] = [_bare_connection()]
+        driver = _Driver(targets)
+        with patch(
+            "app.engine.driver_protocol.time.sleep",
+            side_effect=lambda _s: targets.append(tab),  # pyright: ignore[reportUnknownLambdaType]
+        ):
+            self.assertIs(resolve_cdp_tab(cast(DriverProtocol, driver)), tab)
+
     def test_only_bare_connection_is_no_tab(self) -> None:
         driver = _Driver([_bare_connection()])
-        self.assertIsNone(resolve_cdp_tab(cast(DriverProtocol, driver)))
+        with (
+            patch("app.engine.driver_protocol.TAB_APPEAR_WAIT_SECONDS", 0.0),
+            patch("app.engine.driver_protocol.time.sleep") as sleep,
+        ):
+            self.assertIsNone(resolve_cdp_tab(cast(DriverProtocol, driver)))
+        sleep.assert_not_called()
 
     def test_empty_browser_is_no_tab(self) -> None:
         self.assertIsNone(resolve_cdp_tab(cast(DriverProtocol, _Driver([]))))

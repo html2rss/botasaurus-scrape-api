@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from app.engine.driver_protocol import DriverProtocol, TabProtocol, resolve_cdp_tab
+from app.exceptions import BrowserTabUnavailableError
 from app.infra.detector import (
     UNREADABLE_SURFACE,
     ChallengeAssessment,
@@ -83,7 +84,15 @@ def configure_driver(
     timezone: str | None = None,
 ) -> None:
     tab = resolve_cdp_tab(driver)
-    if tab is not None:
+    if tab is None:
+        if (
+            timezone is not None
+            or collector is not None
+            or payload.block_trackers
+            or payload.headers
+        ):
+            raise BrowserTabUnavailableError
+    else:
         if timezone is not None:
             from botasaurus_driver import cdp
 
