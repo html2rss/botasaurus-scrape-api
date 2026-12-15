@@ -48,6 +48,8 @@ class AttemptResult:
     assessment: ChallengeAssessment | None = None
     xhr: list[XhrResponse] = field(default_factory=list[XhrResponse])
     cookies: dict[str, str] = field(default_factory=dict[str, str])
+    # Set with ``exc`` when more attempts against this engine cannot help.
+    terminal: bool = False
 
     def __post_init__(self) -> None:
         settled = self.meta is not None

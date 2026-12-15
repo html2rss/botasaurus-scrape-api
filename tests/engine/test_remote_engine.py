@@ -19,6 +19,8 @@ from app.engine.engines import (
     get_local_engine,
     resolve_engine_name,
 )
+from app.engine.executor import AttemptResult
+from app.engine.remote_executor import CamoufoxAttemptExecutor
 from app.engine.session import ScrapeSession
 from app.engine.work_lease import WorkLease
 from app.logging_config import get_logger
@@ -26,10 +28,12 @@ from app.schemas.enums import (
     EngineName,
     ErrorCategory,
     NavigationMode,
+    TimeoutPhase,
     WallPhase,
 )
 from app.schemas.response import ScrapeError, ScrapeSuccess
 from app.security import egress_proxy
+from render_contract.v1 import MAX_STEP_BUDGET_S
 from tests.support.factories import scrape_request
 
 SIDECAR = "http://camoufox:8080"
@@ -37,7 +41,13 @@ HTML = "<html><body><h1>Hello</h1><p>Plenty of readable text here.</p></body></h
 
 
 def _settings(**env: str) -> Settings:
-    values = {"SCRAPE_ENGINE": "camoufox", "CAMOUFOX_URL": SIDECAR, **env}
+    values = {
+        "SCRAPE_ENGINE": "camoufox",
+        "CAMOUFOX_URL": SIDECAR,
+        "EGRESS_BIND_HOST": "0.0.0.0",
+        "EGRESS_ADVERTISE_HOST": "api",
+        **env,
+    }
     with patch.dict("os.environ", values, clear=True):
         return Settings(_env_file=None)  # pyright: ignore[reportCallIssue]
 
@@ -128,6 +138,17 @@ class RemoteEngineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             get_local_engine(EngineName.CAMOUFOX)
 
+    def test_camoufox_config_rejects_unsafe_values_at_startup(self) -> None:
+        for env in (
+            {"EGRESS_BIND_HOST": "127.0.0.1"},
+            {"EGRESS_BIND_HOST": "localhost"},
+            {"CAMOUFOX_URL": "ftp://camoufox:8080"},
+            {"CAMOUFOX_URL": "camoufox:8080"},
+        ):
+            with self.subTest(env=env), self.assertRaises(ValueError):
+                _settings(**env)
+        _settings(CAMOUFOX_URL="https://camoufox:8443")
+
     def test_bypass_degrades_to_google_get_with_a_log(self) -> None:
         engine = RemoteEngine()
         with self.assertLogs(get_logger(), level="WARNING") as logs:
@@ -202,9 +223,8 @@ class RemoteEngineTests(unittest.TestCase):
                 self.assertEqual(result.error_category, category)
                 self.assertEqual(lease.snapshot().phase_ms[WallPhase.NAVIGATE], 40)
 
-    def test_http_429_and_bad_replies_are_navigation_errors(self) -> None:
+    def test_bad_replies_are_navigation_errors(self) -> None:
         for sidecar in (
-            _Sidecar(status=429, body={}),
             _Sidecar(status=500, body={}),
             _Sidecar(body={"html": "x", "surprise": True}),
         ):
@@ -213,28 +233,85 @@ class RemoteEngineTests(unittest.TestCase):
                 assert isinstance(result, ScrapeError)
                 self.assertEqual(result.error_category, ErrorCategory.NAVIGATION_ERROR)
 
-    def test_proxy_url_never_reaches_errors(self) -> None:
-        settings = _settings(EGRESS_BIND_HOST="0.0.0.0", EGRESS_ADVERTISE_HOST="api")
-        sidecar = _Sidecar()
-        self._scrape(sidecar, settings=settings)
-        proxy_url = sidecar.requests[0]["context"]["proxy_url"]
-        leaky = _Sidecar(
-            body={
-                "error": {
-                    "kind": "navigation",
-                    "phase": "navigate",
-                    "message": f"via {proxy_url}",
-                }
-            }
-        )
+    def test_overloaded_ends_the_loop_after_one_attempt(self) -> None:
+        overloaded_body = {
+            "error": {"kind": "overloaded", "phase": "queue"},
+            "phase_ms": {},
+        }
+        for sidecar in (
+            _Sidecar(status=429, body={}),
+            _Sidecar(body=overloaded_body),
+        ):
+            with self.subTest(status=sidecar.status):
+                with self.assertLogs(get_logger(), level="WARNING") as logs:
+                    result, _ = self._scrape(
+                        sidecar, navigation_mode="auto", max_retries=2
+                    )
+                assert isinstance(result, ScrapeError)
+                self.assertEqual(result.error_category, ErrorCategory.NAVIGATION_ERROR)
+                self.assertEqual(len(sidecar.requests), 1)
+                self.assertIn(
+                    "error_type=RenderOverloadedError", "\n".join(logs.output)
+                )
+
+    def test_refused_redirect_hop_on_a_navigation_error_is_an_egress_block(
+        self,
+    ) -> None:
         spy = _ListenerSpy()
-        with self.assertLogs(get_logger(), level="INFO") as logs:
-            result, _ = self._scrape(leaky, settings=settings, spy=spy, max_retries=0)
+        reason = "Target resolved to blocked IP address: 10.0.0.1"
+        body = {"error": {"kind": "navigation", "phase": "navigate"}}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            listener = spy.listeners[-1]
+            with listener._blocked_lock:  # pyright: ignore[reportPrivateUsage]
+                listener._blocked["internal.test"] = reason  # pyright: ignore[reportPrivateUsage]
+            return httpx.Response(200, json=body)
+
+        sidecar = _Sidecar()
+        sidecar.__class__ = type(
+            "_Hop", (_Sidecar,), {"__call__": lambda _s, r: handler(r)}
+        )
+        result, _ = self._scrape(sidecar, spy=spy, max_retries=0)
         assert isinstance(result, ScrapeError)
-        live = spy.listeners[0].proxy_url_for_remote()
-        credential = live.split("@")[0].split("//")[1]
-        self.assertNotIn(credential, result.error)
-        self.assertNotIn(credential, "\n".join(logs.output))
+        self.assertEqual(result.error_category, ErrorCategory.VALIDATION)
+        self.assertIn(reason, result.error)
+
+    def test_credential_is_redacted_from_errors_and_logs(self) -> None:
+        settings = _settings()
+        probe = _Sidecar()
+        self._scrape(probe, settings=settings)
+        proxy_url = probe.requests[0]["context"]["proxy_url"]
+        self.assertIn("@api:", proxy_url)
+        spy = _ListenerSpy()
+
+        class _Echo(_Sidecar):
+            def __call__(self, request: httpx.Request) -> httpx.Response:
+                url = spy.listeners[-1].proxy_url_for_remote()
+                token = url.split("//")[1].split("@")[0].split(":")[1]
+                message = f"proxy {url} user egress:{token}@api:1 bare {token}"
+                body = {
+                    "error": {
+                        "kind": "navigation",
+                        "phase": "navigate",
+                        "message": message,
+                    }
+                }
+                return httpx.Response(200, json=body)
+
+        with self.assertLogs(get_logger(), level="INFO") as logs:
+            result, _ = self._scrape(_Echo(), settings=settings, spy=spy, max_retries=0)
+        assert isinstance(result, ScrapeError)
+        token = (
+            spy.listeners[0]
+            .proxy_url_for_remote()
+            .split("//")[1]
+            .split("@")[0]
+            .split(":")[1]
+        )
+        self.assertGreater(len(token), 20)
+        self.assertNotIn(token, result.error)
+        self.assertNotIn(token, "\n".join(logs.output))
+        self.assertIn("[redacted]", result.error)
 
     def test_challenge_page_fails_closed_without_escalating_to_bypass(self) -> None:
         sidecar = _Sidecar(
@@ -249,3 +326,132 @@ class RemoteEngineTests(unittest.TestCase):
         # Cloudflare would escalate to bypass locally; the sidecar has none, so
         # the next strategy is a plain get and the loop stops at the verdict.
         self.assertEqual([r["strategy"] for r in sidecar.requests], ["google_get"])
+
+
+class ExecutorLifecycleTests(unittest.TestCase):
+    def _executor(
+        self, sidecar: _Sidecar, spy: _ListenerSpy | None = None
+    ) -> tuple[CamoufoxAttemptExecutor, WorkLease, _ListenerSpy]:
+        settings = _settings()
+        lease = WorkLease.tracking_only(settings=settings)
+        spy = spy or _ListenerSpy()
+        with patch("app.engine.remote_executor.EgressListener", spy):
+            executor = CamoufoxAttemptExecutor(
+                scrape_request(execution_mode="browser"),
+                lease,
+                settings,
+                base_url=SIDECAR,
+                transport=httpx.MockTransport(sidecar),
+            )
+        self.addCleanup(executor.close)
+        return executor, lease, spy
+
+    @staticmethod
+    def _run(executor: CamoufoxAttemptExecutor, budget: int) -> AttemptResult:
+        return executor.run(
+            NavigationMode.GET,
+            budget,
+            defers_bypass=lambda _a: False,
+            egress_check=lambda: None,
+        )
+
+    def test_reclaim_closes_the_listener(self) -> None:
+        executor, lease, spy = self._executor(_Sidecar())
+        self.assertFalse(spy.listeners[0]._closed)  # pyright: ignore[reportPrivateUsage]
+        lease.reclaim()
+        self.assertTrue(spy.listeners[0]._closed)  # pyright: ignore[reportPrivateUsage]
+        executor.close()  # idempotent
+
+    def test_constructor_failure_closes_the_listener_and_keeps_the_hook(self) -> None:
+        settings = _settings()
+        lease = WorkLease.tracking_only(settings=settings)
+        spy = _ListenerSpy()
+        with (
+            patch("app.engine.remote_executor.EgressListener", spy),
+            patch.object(
+                egress_proxy.EgressListener,
+                "proxy_url_for_remote",
+                side_effect=RuntimeError("boom"),
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            CamoufoxAttemptExecutor(
+                scrape_request(execution_mode="browser"),
+                lease,
+                settings,
+                base_url=SIDECAR,
+            )
+        self.assertTrue(spy.listeners[0]._closed)  # pyright: ignore[reportPrivateUsage]
+        lease.reclaim()  # the registered hook is a safe no-op afterwards
+
+    def test_reclaim_registered_before_the_listener_starts(self) -> None:
+        settings = _settings()
+        lease = WorkLease.tracking_only(settings=settings)
+
+        def fail(*_a: Any, **_k: Any) -> None:
+            lease.reclaim()
+            raise OSError("bind failed")
+
+        with (
+            patch("app.engine.remote_executor.EgressListener", fail),
+            self.assertRaises(OSError),
+        ):
+            CamoufoxAttemptExecutor(
+                scrape_request(execution_mode="browser"),
+                lease,
+                settings,
+                base_url=SIDECAR,
+            )
+
+    def test_executor_closes_when_the_tier_fails_before_its_loop(self) -> None:
+        settings = _settings()
+        spy = _ListenerSpy()
+        real_mark = WorkLease.mark
+
+        def mark(self: WorkLease, phase: TimeoutPhase, **kwargs: Any) -> None:
+            if phase is TimeoutPhase.WORK:
+                raise RuntimeError("mark failed")
+            real_mark(self, phase, **kwargs)
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(
+                _ENGINES,
+                {EngineName.CAMOUFOX: RemoteEngine(httpx.MockTransport(_Sidecar()))},
+            ),
+            patch("app.engine.remote_executor.EgressListener", spy),
+            patch.object(WorkLease, "mark", mark),
+            self.assertRaises(RuntimeError),
+        ):
+            scraper = ScraperEngine(settings=settings, runtime_root=Path(tmp))
+            lease = WorkLease.tracking_only(settings=settings)
+            with ScrapeSession(scraper, "req-gap", lease=lease) as session:
+                run_browser_tier(
+                    scrape_request(execution_mode="browser"),
+                    session,
+                    time.monotonic(),
+                    lease,
+                    settings=settings,
+                )
+        self.assertTrue(spy.listeners[0]._closed)  # pyright: ignore[reportPrivateUsage]
+
+    def test_hard_deadline_bounds_a_slow_sidecar(self) -> None:
+        def slow(request: httpx.Request) -> httpx.Response:
+            time.sleep(0.4)
+            return httpx.Response(200, json=_ok())
+
+        sidecar = _Sidecar()
+        sidecar.__class__ = type(
+            "_Slow", (_Sidecar,), {"__call__": lambda _s, r: slow(r)}
+        )
+        executor, _, _ = self._executor(sidecar)
+        with patch("app.engine.remote_executor._HTTP_SLACK_SECONDS", -0.9):
+            result = self._run(executor, 1)
+        self.assertIsInstance(result.exc, TimeoutError)
+
+    def test_budget_is_clamped_to_the_contract_maximum(self) -> None:
+        sidecar = _Sidecar()
+        executor, _, _ = self._executor(sidecar)
+        result = self._run(executor, 500)
+        self.assertIsNone(result.exc)
+        self.assertEqual(sidecar.requests[0]["step_budget_s"], MAX_STEP_BUDGET_S)

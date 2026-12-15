@@ -8,7 +8,7 @@ URL the sidecar uses as its proxy; the URL embeds a secret and is never logged.
 
 import threading
 from collections.abc import Callable
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse, urlsplit
 
 import httpx
 from pydantic import ValidationError
@@ -25,6 +25,7 @@ from app.schemas.request import ScrapeRequest
 from app.schemas.response import ScrapeError, XhrResponse
 from app.security.egress_proxy import EgressListener
 from render_contract.v1 import (
+    MAX_STEP_BUDGET_S,
     RENDER_PATH,
     BrowserContextOptions,
     CookieSpec,
@@ -36,9 +37,11 @@ from render_contract.v1 import (
     WindowSize,
 )
 
-# Sidecar time outside the step budget (queueing, serialisation) before the
-# API gives up on the HTTP call itself.
-_HTTP_SLACK_SECONDS = 5
+# Sidecar time outside the step budget (its queue phase, serialisation) before
+# the API gives up on the call. Each render has a hard total deadline of
+# budget + slack; the lease reclaim (which calls ``close``) is the backstop.
+_HTTP_SLACK_SECONDS = 10.0
+_CONNECT_TIMEOUT_SECONDS = 3.0
 _HTTP_OK = 200
 _HTTP_OVERLOADED = 429
 
@@ -51,9 +54,10 @@ class RenderOverloadedError(Exception):
     """The sidecar refused the render because it is at capacity."""
 
 
-def _render_exception(error: RenderError, proxy_url: str) -> Exception:
-    detail = (error.message or error.kind).replace(proxy_url, "[redacted]")
-    message = f"camoufox {error.phase} {error.kind}: {detail}"
+def _render_exception(error: RenderError, redact: Callable[[str], str]) -> Exception:
+    message = redact(
+        f"camoufox {error.phase} {error.kind}: {error.message or error.kind}"
+    )
     match error.kind:
         case "timeout":
             return TimeoutError(message)
@@ -79,10 +83,15 @@ class CamoufoxAttemptExecutor:
         self._lease = lease
         self._settings = settings
         self._target_url = str(payload.url)
+        self._base_url = base_url
+        self._transport = transport
         self._last: RenderResponse | None = None
         self._close_lock = threading.Lock()
         self._closed = False
-        self._client = httpx.Client(base_url=base_url, transport=transport)
+        self._inflight: httpx.Client | None = None
+        self._listener: EgressListener | None = None
+        # Registered first so a reclaim during construction still closes it.
+        lease.register_reclaim(self.close)
         try:
             self._listener = EgressListener(
                 payload.proxy,
@@ -94,27 +103,56 @@ class CamoufoxAttemptExecutor:
         except BaseException:
             self.close()
             raise
+        self._secrets = tuple(
+            dict.fromkeys(
+                secret
+                for token in (urlsplit(self._proxy_url).password,)
+                if token
+                for secret in (token, quote(token, safe=""))
+            )
+        )
 
     def close(self) -> None:
         with self._close_lock:
             if self._closed:
                 return
             self._closed = True
-        listener = getattr(self, "_listener", None)
+            inflight = self._inflight
         try:
-            if listener is not None:
-                listener.close()
+            if self._listener is not None:
+                self._listener.close()
         finally:
-            self._client.close()
+            if inflight is not None:
+                inflight.close()
+
+    def _redact(self, text: str) -> str:
+        """Strip the listener credential (and the URL carrying it) from text."""
+        text = text.replace(self._proxy_url, "[redacted]")
+        for secret in self._secrets:
+            text = text.replace(secret, "[redacted]")
+        return text
 
     def begin_attempt(self) -> None:
         self._last = None
-        self._listener.clear_blocked()
+        if self._listener is not None:
+            self._listener.clear_blocked()
 
     def egress_block_reason(self) -> str | None:
-        final_url = self._last.final_url if self._last else ""
+        listener = self._listener
+        if listener is None:
+            return None
+        last = self._last
+        if (
+            last is not None
+            and last.error is not None
+            and last.error.kind == "navigation"
+        ):
+            # The sidecar cannot name the hop it failed on, so any host the
+            # listener refused during a failed navigation explains the failure.
+            return next(iter(listener.blocked.values()), None)
+        final_url = last.final_url if last else ""
         hosts = {urlparse(url).hostname or "" for url in (self._target_url, final_url)}
-        return self._listener.main_frame_block(hosts - {""})
+        return listener.main_frame_block(hosts - {""})
 
     def run(
         self,
@@ -126,12 +164,17 @@ class CamoufoxAttemptExecutor:
     ) -> AttemptResult:
         try:
             response = self._render(strategy, budget_seconds)
+        except RenderOverloadedError as exc:
+            return AttemptResult(exc=exc, terminal=True)
         except Exception as exc:
             return AttemptResult(exc=exc)
         self._last = response
         self._record_phases(response)
         if response.error is not None:
-            return AttemptResult(exc=_render_exception(response.error, self._proxy_url))
+            exc = _render_exception(response.error, self._redact)
+            return AttemptResult(
+                exc=exc, terminal=isinstance(exc, RenderOverloadedError)
+            )
         if (blocked := egress_check()) is not None:
             return AttemptResult(blocked=blocked)
         document = response.document
@@ -177,12 +220,43 @@ class CamoufoxAttemptExecutor:
 
     def _render(self, strategy: NavigationMode, budget_seconds: int) -> RenderResponse:
         request = self._request(strategy, budget_seconds)
-        reply = self._client.post(
-            RENDER_PATH,
-            content=request.model_dump_json(),
-            headers={"content-type": "application/json"},
-            timeout=budget_seconds + _HTTP_SLACK_SECONDS,
+        deadline = request.step_budget_s + _HTTP_SLACK_SECONDS
+        client = httpx.Client(
+            base_url=self._base_url,
+            transport=self._transport,
+            timeout=httpx.Timeout(deadline, connect=_CONNECT_TIMEOUT_SECONDS),
         )
+        with self._close_lock:
+            if self._closed:
+                client.close()
+                raise RenderNavigationError("camoufox executor closed")
+            self._inflight = client
+        # Per-operation httpx timeouts never add up to a wall-clock bound.
+        expired = threading.Event()
+
+        def abort() -> None:
+            expired.set()
+            client.close()
+
+        timer = threading.Timer(deadline, abort)
+        timer.start()
+        try:
+            reply = client.post(
+                RENDER_PATH,
+                content=request.model_dump_json(),
+                headers={"content-type": "application/json"},
+            )
+        except httpx.HTTPError as exc:
+            if expired.is_set():
+                raise TimeoutError("camoufox render exceeded its deadline") from exc
+            raise
+        finally:
+            timer.cancel()
+            with self._close_lock:
+                self._inflight = None
+            client.close()
+        if expired.is_set():
+            raise TimeoutError("camoufox render exceeded its deadline")
         if reply.status_code == _HTTP_OVERLOADED:
             raise RenderOverloadedError("camoufox sidecar overloaded")
         if reply.status_code != _HTTP_OK:
@@ -201,15 +275,16 @@ class CamoufoxAttemptExecutor:
                 wire = "google_get"
             case _:
                 raise ValueError(f"camoufox cannot run strategy {strategy.value}")
+        budget = min(budget_seconds, MAX_STEP_BUDGET_S)
         target = urlparse(self._target_url)
         window = payload.window_size
         return RenderRequest(
             url=self._target_url,
             strategy=wire,
-            step_budget_s=budget_seconds,
+            step_budget_s=budget,
             wait=WaitSpec(
                 selector=payload.wait_for_selector,
-                timeout_s=min(payload.wait_timeout_seconds, budget_seconds),
+                timeout_s=min(payload.wait_timeout_seconds, budget),
             )
             if payload.wait_for_selector
             else None,

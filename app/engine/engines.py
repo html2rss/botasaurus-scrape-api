@@ -174,15 +174,13 @@ class RemoteEngine:
     ) -> CamoufoxAttemptExecutor:
         if settings.camoufox_url is None:
             raise ValueError("CAMOUFOX_URL is not configured")
-        executor = CamoufoxAttemptExecutor(
+        return CamoufoxAttemptExecutor(
             payload,
             lease,
             settings,
             base_url=settings.camoufox_url,
             transport=self._transport,
         )
-        lease.register_reclaim(executor.close)
-        return executor
 
 
 _ENGINES: dict[EngineName, BrowserEngine | RemoteEngine] = {

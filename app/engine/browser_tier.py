@@ -472,12 +472,12 @@ def run_browser_tier(
     if isinstance(booted, ScrapeError):
         return booted
     executor, browser_ready_monotonic = booted
-    lease.mark(
-        TimeoutPhase.WORK,
-        execution_tier=ExecutionTier.BROWSER_DRIVER,
-    )
     attempts = 0
     try:
+        lease.mark(
+            TimeoutPhase.WORK,
+            execution_tier=ExecutionTier.BROWSER_DRIVER,
+        )
         for attempt_index, strategy in enumerate(strategies, start=1):
             attempts = attempt_index
             executor.begin_attempt()
@@ -529,6 +529,7 @@ def run_browser_tier(
                     strategy=strategy.value,
                     attempt=attempt_index,
                     error=str(exc),
+                    error_type=type(exc).__name__,
                 )
                 if (
                     blocked := _egress_block(executor, target_url, request_id)
@@ -585,7 +586,7 @@ def run_browser_tier(
                     started_monotonic=started_monotonic,
                     assessment=assessment or UNREADABLE_SURFACE,
                 )
-            if has_more:
+            if has_more and not result.terminal:
                 continue
             return _tier_exception_error(
                 target_url,
