@@ -54,7 +54,7 @@ Challenge corpus: `tests/fixtures/challenge/` is the single interstitial fixture
 - `finally`: close driver; delete runtime dir (+ adopted spare); scrub active request id. Before each scrape prune orphans; `live_spare_dirs()` protects ready/in-build/adopted `spare-*` (`release_adopted` on session exit). Orphan `spare-*` cleaned at pool init. ENOSPC → prune-and-retry. `SCRAPE_RUNTIME_MIN_FREE_BYTES` (default 256MiB) logs low free space.
 - Browser-tier `status_code`/`headers` come from the main-frame CDP document response captured by `XhrCollector`; absent capture falls back to `200`/`null` and must not fail HTML success. Status 401/403/429 fails closed as `challenge_block`.
 - `auto` order: `google_get` → `google_get_bypass` → `get`. Do not alter retry semantics without docs/tests.
-- Browser tier: skip XHR harvest before Cloudflare bypass; one `collect_page_state` after bypass.
+- Browser tier: one attempt = one `AttemptExecutor.run` (`app/engine/executor.py`); the loop in `browser_tier` owns policy (escalation, budgets, egress verdicts). XHR harvest runs once per attempt, after any in-page Cloudflare bypass.
 - Multi-arch: Chromium on all arches; keep `/usr/bin/google-chrome` → Chromium symlink. Re-verify binary path + Botasaurus startup if install logic changes.
 
 ## Contract (Do Not Break)
@@ -69,7 +69,7 @@ Challenge corpus: `tests/fixtures/challenge/` is the single interstitial fixture
 ## Safety
 
 - SSRF: localhost/domain checks + blocked IP classes (loopback/private/link-local/multicast/reserved/unspecified) in `app/security/`. Do not weaken without explicit request + docs/tests.
-- In-browser egress: `UrlGuard.resolve_host` is the single policy owner. `app/security/egress_proxy.py` applies it to every Chromium and request-tier connection, connecting to the IP it checked (pinned DNS). Drivers come only from `engines.create_driver`, which binds the listener; `close_driver` releases it. Never pass `proxy=` to Botasaurus, and never drop `--proxy-bypass-list=<-loopback>`.
+- In-browser egress: `UrlGuard.resolve_host` is the single policy owner. `app/security/egress_proxy.py` applies it to every Chromium and request-tier connection, connecting to the IP it checked (pinned DNS). Drivers come only from `engines.create_driver`, which binds the listener; `close_driver` releases it. Never pass `proxy=` to Botasaurus, and never drop `--proxy-bypass-list=<-loopback>`. A listener binds loopback without auth unless the caller passes `bind_host`; off loopback it demands its own random Basic credential (`proxy_url_for_remote()`), and `EGRESS_BIND_HOST` is only read by that caller, never by the listener.
 
 ## Performance
 
