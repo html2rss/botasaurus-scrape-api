@@ -27,6 +27,18 @@ class ErrorCategory(StrEnum):
     VALIDATION = "validation"
 
 
+class WallPhase(StrEnum):
+    """Wall-time buckets logged on ``scrape_finished`` as ``<value>_ms``."""
+
+    QUEUE = "queue"
+    HTTP_TIER = "http_tier"
+    BOOT = "boot"
+    NAVIGATE = "navigate"
+    WAIT = "wait"
+    BYPASS = "bypass"
+    HARVEST = "harvest"
+
+
 class TimeoutPhase(StrEnum):
     QUEUE = "queue"
     BOOT = "boot"

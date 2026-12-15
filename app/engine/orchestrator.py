@@ -27,6 +27,7 @@ from app.schemas.enums import (
     ExecutionTier,
     NavigationMode,
     TimeoutPhase,
+    WallPhase,
 )
 from app.schemas.request import ScrapeRequest
 from app.schemas.response import ScrapeError, ScrapeSuccess
@@ -112,6 +113,8 @@ class ScraperEngine:
         else:
             started_monotonic = now
         lease = lease or WorkLease.tracking_only(self.settings)
+        if deadline_monotonic is not None:
+            lease.record(WallPhase.QUEUE, elapsed_ms(started_monotonic))
 
         if lease.aborted:
             # Outer deadline reclaimed before/without session enter — exit without
@@ -149,48 +152,53 @@ class ScraperEngine:
                 )
 
                 if should_try_request_tier:
-                    try:
-                        request_result = run_request_tier(
-                            payload,
-                            resolved_request_id,
-                            started_monotonic,
-                            lease,
-                            settings=self.settings,
-                        )
-                        if request_result is not None:
-                            warm_fp = session.warm_fingerprint
-                            return request_result
-                    except Exception as exc:
-                        log_event(
-                            logger,
-                            logging.INFO,
-                            "request_tier_failed",
-                            request_id=resolved_request_id,
-                            host=urlparse(target_url).hostname,
-                            error=str(exc),
-                        )
-                        if payload.execution_mode == ExecutionMode.REQUEST:
-                            render_ms = elapsed_ms(started_monotonic)
-                            is_timeout = is_timeout_exception(exc)
-                            warm_fp = session.warm_fingerprint
-                            return build_error(
-                                target_url,
-                                (
-                                    TIMEOUT_ERROR_BY_PHASE[TimeoutPhase.WORK]
-                                    if is_timeout
-                                    else str(exc)
-                                ),
-                                request_id=resolved_request_id,
-                                attempts=1,
-                                render_ms=render_ms,
-                                error_category=(
-                                    ErrorCategory.TIMEOUT
-                                    if is_timeout
-                                    else ErrorCategory.NAVIGATION_ERROR
-                                ),
-                                execution_tier=ExecutionTier.HTTP_REQUEST,
-                                timeout_phase=TimeoutPhase.WORK if is_timeout else None,
+                    with lease.timed(WallPhase.HTTP_TIER) as tier_started:
+                        try:
+                            request_result = run_request_tier(
+                                payload,
+                                resolved_request_id,
+                                started_monotonic,
+                                lease,
+                                settings=self.settings,
+                                tier_started=tier_started,
                             )
+                            if request_result is not None:
+                                warm_fp = session.warm_fingerprint
+                                return request_result
+                        except Exception as exc:
+                            log_event(
+                                logger,
+                                logging.INFO,
+                                "request_tier_failed",
+                                request_id=resolved_request_id,
+                                host=urlparse(target_url).hostname,
+                                error=str(exc),
+                                duration_ms=elapsed_ms(tier_started),
+                            )
+                            if payload.execution_mode == ExecutionMode.REQUEST:
+                                render_ms = elapsed_ms(started_monotonic)
+                                is_timeout = is_timeout_exception(exc)
+                                warm_fp = session.warm_fingerprint
+                                return build_error(
+                                    target_url,
+                                    (
+                                        TIMEOUT_ERROR_BY_PHASE[TimeoutPhase.WORK]
+                                        if is_timeout
+                                        else str(exc)
+                                    ),
+                                    request_id=resolved_request_id,
+                                    attempts=1,
+                                    render_ms=render_ms,
+                                    error_category=(
+                                        ErrorCategory.TIMEOUT
+                                        if is_timeout
+                                        else ErrorCategory.NAVIGATION_ERROR
+                                    ),
+                                    execution_tier=ExecutionTier.HTTP_REQUEST,
+                                    timeout_phase=TimeoutPhase.WORK
+                                    if is_timeout
+                                    else None,
+                                )
 
                 if remaining_total_seconds(self.settings, started_monotonic) <= 0:
                     lease.mark(

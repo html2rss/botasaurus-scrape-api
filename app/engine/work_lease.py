@@ -3,13 +3,14 @@
 import asyncio
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from typing import TypeVar
 
 from app.config import Settings
-from app.engine.budget import elapsed_ms
+from app.engine.budget import elapsed_ms, now_monotonic
 from app.engine.envelope import TIMEOUT_ERROR_BY_PHASE
 from app.logging_config import get_logger
 from app.schemas.enums import (
@@ -17,6 +18,7 @@ from app.schemas.enums import (
     ExecutionTier,
     NavigationMode,
     TimeoutPhase,
+    WallPhase,
 )
 from app.schemas.response import ScrapeDiagnostics, ScrapeError
 
@@ -32,6 +34,7 @@ class LeaseSnapshot:
     strategy_used: NavigationMode | None = None
     execution_tier: ExecutionTier | None = None
     warm_hit: bool | None = None
+    phase_ms: dict[WallPhase, int] = field(default_factory=dict[WallPhase, int])
 
 
 class HostConcurrencyGate:
@@ -80,6 +83,7 @@ class WorkLease:
         self.host_gate = host_gate
         self._lock = threading.Lock()
         self._snap = LeaseSnapshot()
+        self._open: dict[WallPhase, float] = {}
         self._reclaim_hooks: list[Callable[[], None]] = []
         self._inflight: asyncio.Future[object] | None = None
         self._aborted = threading.Event()
@@ -120,9 +124,35 @@ class WorkLease:
         with self._lock:
             self._snap = replace(self._snap, warm_hit=warm_hit)
 
-    def snapshot(self) -> LeaseSnapshot:
+    def record(self, phase: WallPhase, ms: int) -> None:
+        """Add wall time to a phase; repeated attempts accumulate."""
         with self._lock:
-            return self._snap
+            phase_ms = dict(self._snap.phase_ms)
+            phase_ms[phase] = phase_ms.get(phase, 0) + ms
+            self._snap = replace(self._snap, phase_ms=phase_ms)
+
+    @contextmanager
+    def timed(self, phase: WallPhase) -> Generator[float]:
+        """Attribute the block's wall time to ``phase``; yields its monotonic start."""
+        started = now_monotonic()
+        with self._lock:
+            self._open[phase] = started
+        try:
+            yield started
+        finally:
+            with self._lock:
+                self._open.pop(phase, None)
+            self.record(phase, elapsed_ms(started))
+
+    def snapshot(self) -> LeaseSnapshot:
+        """Current snapshot; in-flight phases count their elapsed time so far."""
+        with self._lock:
+            if not self._open:
+                return self._snap
+            phase_ms = dict(self._snap.phase_ms)
+            for phase, started in self._open.items():
+                phase_ms[phase] = phase_ms.get(phase, 0) + elapsed_ms(started)
+            return replace(self._snap, phase_ms=phase_ms)
 
     def register_reclaim(self, hook: Callable[[], None]) -> None:
         with self._lock:
