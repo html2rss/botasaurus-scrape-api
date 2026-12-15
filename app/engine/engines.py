@@ -18,7 +18,7 @@ from app.engine.remote_executor import CamoufoxAttemptExecutor
 from app.engine.strategies import resolve_strategies
 from app.engine.work_lease import WorkLease
 from app.infra.xhr_collector import XhrCollector
-from app.logging_config import get_logger, log_event
+from app.logging_config import get_logger
 from app.schemas.enums import EngineName, NavigationMode
 from app.schemas.request import ScrapeRequest
 from app.security.egress_proxy import EgressListener, bind_driver, seed_profile
@@ -133,8 +133,7 @@ class RemoteEngine:
     """Renders through the Camoufox sidecar: no driver, no warm pool, no profile.
 
     ``browser_tier`` tells the two engine kinds apart in one place
-    (``_boot_executor``). Bypass is not served yet; it degrades to
-    ``google_get`` so feed configs that request it keep working.
+    (``_boot_executor``). Bypass runs in the sidecar's render (Turnstile click).
     """
 
     name = EngineName.CAMOUFOX
@@ -145,29 +144,7 @@ class RemoteEngine:
     def strategies(
         self, mode: NavigationMode, max_retries: int
     ) -> list[NavigationMode]:
-        requested = resolve_strategies(mode, max_retries)
-        if NavigationMode.GOOGLE_GET_BYPASS not in requested:
-            return requested
-        used: list[NavigationMode] = []
-        for strategy in requested:
-            mapped = (
-                NavigationMode.GOOGLE_GET
-                if strategy is NavigationMode.GOOGLE_GET_BYPASS
-                else strategy
-            )
-            # Auto already tries google_get first; a second identical pass is waste.
-            if mode is NavigationMode.AUTO and mapped in used:
-                continue
-            used.append(mapped)
-        log_event(
-            logger,
-            logging.WARNING,
-            "scrape_strategy_degraded",
-            requested=NavigationMode.GOOGLE_GET_BYPASS.value,
-            used=NavigationMode.GOOGLE_GET.value,
-            engine=self.name.value,
-        )
-        return used
+        return resolve_strategies(mode, max_retries)
 
     def new_executor(
         self, payload: ScrapeRequest, lease: WorkLease, settings: Settings

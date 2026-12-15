@@ -273,6 +273,8 @@ class CamoufoxAttemptExecutor:
                 wire = "get"
             case NavigationMode.GOOGLE_GET:
                 wire = "google_get"
+            case NavigationMode.GOOGLE_GET_BYPASS:
+                wire = "google_get_bypass"
             case _:
                 raise ValueError(f"camoufox cannot run strategy {strategy.value}")
         budget = min(budget_seconds, MAX_STEP_BUDGET_S)

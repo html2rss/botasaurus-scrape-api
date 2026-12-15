@@ -27,6 +27,7 @@ from render_contract import (
     XhrRecord,
 )
 from render_contract.v1 import ErrorPhase
+from sidecar import turnstile
 from sidecar.redact import redact
 from sidecar.routing import origin_matches, referer_for, should_block
 from sidecar.settings import Settings
@@ -39,6 +40,8 @@ Launcher = Callable[[], Awaitable[tuple[Any, Callable[[], Awaitable[None]]]]]
 _CRASH_MARKERS = ("crash", "closed", "disconnected")
 _XHR_BODY_LIMIT = 1_000_000
 _XHR_READ_TIMEOUT_S = 5.0
+# Left for harvest after the Turnstile wait, out of the same step budget.
+_HARVEST_RESERVE_S = 1.5
 _LAUNCH_TIMEOUT_S = 60.0
 
 
@@ -48,6 +51,8 @@ def launch_kwargs(settings: Settings) -> dict[str, Any]:
         "os": "windows",  # pinned identity; the image ships only the Windows fonts
         "headless": "virtual",  # Xvfb, so WebGL exists
         "block_webrtc": True,
+        "humanize": True,  # human-like pointer path for the Turnstile click
+        "disable_coop": True,  # lets the click reach the cross-origin challenge frame
         "proxy": {"server": settings.deny_proxy_url},
         # Without this, loopback targets bypass the context proxy and go direct.
         "firefox_user_prefs": {"network.proxy.allow_hijacking_localhost": True},
@@ -211,7 +216,7 @@ class CamoufoxBackend:
         proxy_url = request.context.proxy_url
         phase_ms = PhaseMs()
         bypass = request.strategy == "google_get_bypass"
-        signals = RenderSignals(bypass_supported=False, bypass_attempted=bypass)
+        signals = RenderSignals(bypass_supported=True, bypass_attempted=bypass)
 
         def failure(kind: str, phase: ErrorPhase, message: str) -> RenderResponse:
             error = RenderError(
@@ -306,9 +311,9 @@ class CamoufoxBackend:
         if signals.bypass_attempted:
             tracker.phase = "bypass"
             t = time.monotonic()
-            await asyncio.sleep(
-                min(self._settings.bypass_settle_s, remaining_ms() / 1000)
-            )
+            wait_s = min(self._settings.bypass_wait_s, remaining_ms() / 1000 - _HARVEST_RESERVE_S)
+            if wait_s > 0:
+                await turnstile.solve(page, context, wait_s)
             phase_ms.bypass = _ms(t)
 
         tracker.phase = "harvest"

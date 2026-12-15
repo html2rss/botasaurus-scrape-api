@@ -21,6 +21,8 @@ class LaunchKwargsTest(unittest.TestCase):
         self.assertEqual(k["os"], "windows")
         self.assertEqual(k["headless"], "virtual")
         self.assertIs(k["block_webrtc"], True)
+        self.assertIs(k["humanize"], True)
+        self.assertIs(k["disable_coop"], True)
         self.assertEqual(
             k["firefox_user_prefs"], {"network.proxy.allow_hijacking_localhost": True}
         )

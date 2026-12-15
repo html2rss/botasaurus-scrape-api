@@ -13,7 +13,7 @@ class Settings:
     restart_after_renders: int = 100
     # The browser's own (non-context) traffic goes here; nothing listens, so it goes nowhere.
     deny_proxy_url: str = "http://127.0.0.1:9"
-    bypass_settle_s: float = 4.0
+    bypass_wait_s: float = 30.0
     # Wall-clock allowance beyond step_budget_s for the whole render, and for closing a context.
     grace_s: float = 5.0
     close_timeout_s: float = 5.0
@@ -31,7 +31,7 @@ class Settings:
                 os.environ.get("SIDECAR_RESTART_AFTER", d.restart_after_renders)
             ),
             deny_proxy_url=os.environ.get("SIDECAR_DENY_PROXY_URL", d.deny_proxy_url),
-            bypass_settle_s=float(
-                os.environ.get("SIDECAR_BYPASS_SETTLE_S", d.bypass_settle_s)
+            bypass_wait_s=float(
+                os.environ.get("SIDECAR_BYPASS_WAIT_S", d.bypass_wait_s)
             ),
         )
