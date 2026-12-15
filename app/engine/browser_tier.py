@@ -195,22 +195,41 @@ def _escalates_to_bypass(
     return vendor == "cloudflare" or signal == "driver"
 
 
-def _log_escalation(
-    request_id: str,
+def _begin_escalation(
+    listener: EgressListener | None,
+    collector: XhrCollector,
     target_url: str,
+    request_id: str,
+    *,
+    attempt: int,
     strategy: NavigationMode,
     assessment: ChallengeAssessment,
-) -> None:
+    step_budget_left: int,
+) -> ScrapeError | None:
+    """Prepare the bypass attempt; an egress block ends the scrape instead."""
+    if (
+        blocked := _egress_block(listener, collector, target_url, request_id)
+    ) is not None:
+        return blocked
+    vendor, signal = describe_challenge(
+        assessment.detected_marker, blocked=assessment.blocked_detected
+    )
     log_event(
         logger,
         logging.INFO,
         "scrape_challenge_escalated",
         request_id=request_id,
         host=urlparse(target_url).hostname,
+        attempt=attempt,
         strategy=strategy.value,
         next_strategy=NavigationMode.GOOGLE_GET_BYPASS.value,
         marker=assessment.detected_marker,
+        vendor=vendor,
+        signal=signal,
+        step_budget_left_s=step_budget_left,
     )
+    collector.reset()
+    return None
 
 
 def _surface_unclean(
@@ -515,16 +534,23 @@ def run_browser_tier(
                     timeout_seconds=min(payload.wait_timeout_seconds, step_budget),
                 )
             if mid_wait is not None:
-                if _escalates_to_bypass(
-                    mid_wait,
-                    strategy,
-                    next_strategy,
-                    browser_step_budget_seconds(
-                        settings, started_monotonic, browser_ready_monotonic
-                    ),
-                ):
-                    _log_escalation(request_id, target_url, strategy, mid_wait)
-                    collector.reset()
+                step_left = browser_step_budget_seconds(
+                    settings, started_monotonic, browser_ready_monotonic
+                )
+                if _escalates_to_bypass(mid_wait, strategy, next_strategy, step_left):
+                    if (
+                        blocked := _begin_escalation(
+                            listener,
+                            collector,
+                            target_url,
+                            request_id,
+                            attempt=attempts,
+                            strategy=strategy,
+                            assessment=mid_wait,
+                            step_budget_left=step_left,
+                        )
+                    ) is not None:
+                        return blocked
                     continue
                 return _surface_unclean(
                     target_url,
@@ -543,16 +569,23 @@ def run_browser_tier(
             )
 
             if not assessment.is_clean:
-                if _escalates_to_bypass(
-                    assessment,
-                    strategy,
-                    next_strategy,
-                    browser_step_budget_seconds(
-                        settings, started_monotonic, browser_ready_monotonic
-                    ),
-                ):
-                    _log_escalation(request_id, target_url, strategy, assessment)
-                    collector.reset()
+                step_left = browser_step_budget_seconds(
+                    settings, started_monotonic, browser_ready_monotonic
+                )
+                if _escalates_to_bypass(assessment, strategy, next_strategy, step_left):
+                    if (
+                        blocked := _begin_escalation(
+                            listener,
+                            collector,
+                            target_url,
+                            request_id,
+                            attempt=attempts,
+                            strategy=strategy,
+                            assessment=assessment,
+                            step_budget_left=step_left,
+                        )
+                    ) is not None:
+                        return blocked
                     continue
                 return _surface_unclean(
                     target_url,
@@ -596,6 +629,25 @@ def run_browser_tier(
             ) is not None:
                 return blocked
             assessment = _inspect_assessment(driver, collector)
+            if assessment is not None and not assessment.is_clean:
+                step_left = browser_step_budget_seconds(
+                    settings, started_monotonic, browser_ready_monotonic
+                )
+                if _escalates_to_bypass(assessment, strategy, next_strategy, step_left):
+                    if (
+                        blocked := _begin_escalation(
+                            listener,
+                            collector,
+                            target_url,
+                            request_id,
+                            attempt=attempts,
+                            strategy=strategy,
+                            assessment=assessment,
+                            step_budget_left=step_left,
+                        )
+                    ) is not None:
+                        return blocked
+                    continue
             if assessment is None or not assessment.is_clean:
                 return _surface_unclean(
                     target_url,

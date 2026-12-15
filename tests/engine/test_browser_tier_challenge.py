@@ -16,7 +16,7 @@ from app.schemas.enums import (
     TimeoutPhase,
     WallPhase,
 )
-from app.schemas.response import ScrapeError
+from app.schemas.response import ScrapeError, validation_error
 from tests.support.factories import scrape_request
 from tests.support.fakes import FakeDriver, FakeDriverTab, FakeNetworkResponse
 
@@ -30,11 +30,14 @@ class _DocumentTab(FakeDriverTab):
     def after_response_received(self, handler: Any, /) -> None:
         self.handler = handler
 
-    def respond(self, status: int) -> None:
+    def respond(self, status: int, headers: dict[str, str] | None = None) -> None:
         document_type = type("T", (), {"value": "Document"})()
         event = type("E", (), {"loader_id": "L1", "type_": document_type})()
         response = FakeNetworkResponse(
-            "https://example.com/", status, "text/html", {"content-type": "text/html"}
+            "https://example.com/",
+            status,
+            "text/html",
+            {"content-type": "text/html", **(headers or {})},
         )
         self.handler("L1", response, event)
 
@@ -102,19 +105,27 @@ class _EscalatingDriver(_ScenarioDriver):
         "<html><title>Just a moment...</title>cf-challenge</html>"
     )
     bypass_calls: ClassVar[int] = 0
+    events: ClassVar[list[object]] = []
 
     @classmethod
     def reset(cls) -> None:
         super().reset()
         cls.bypass_calls = 0
+        cls.events = []
 
     def google_get(self, *_args: object, **kwargs: Any) -> None:
+        bypass = bool(kwargs.get("bypass_cloudflare"))
+        type(self).events.append("nav:bypass" if bypass else "nav:google_get")
         self._navigate()
-        if kwargs.get("bypass_cloudflare"):
+        if bypass:
             type(self).bypass_calls += 1
             self.page_html = "<html><body>ok</body></html>"
         else:
             self.page_html = type(self).challenge_html
+            self.on_challenge()
+
+    def on_challenge(self) -> None:
+        """Hook for the first (non-bypass) navigation's challenge surface."""
 
 
 class _DriverSignalDriver(_EscalatingDriver):
@@ -122,10 +133,44 @@ class _DriverSignalDriver(_EscalatingDriver):
 
     navigate_calls: ClassVar[int] = 0
     bypass_calls: ClassVar[int] = 0
+    events: ClassVar[list[object]] = []
     challenge_html = "<html><body>Verify you are human</body></html>"
 
     def is_bot_detected(self) -> bool:
         return not type(self).bypass_calls
+
+
+class _HeaderChallengeDriver(_EscalatingDriver):
+    """Clean HTML; only the main-frame response headers carry the challenge."""
+
+    navigate_calls: ClassVar[int] = 0
+    bypass_calls: ClassVar[int] = 0
+    events: ClassVar[list[object]] = []
+    challenge_html = "<html><body>ok</body></html>"
+    status: ClassVar[int] = 200
+    headers: ClassVar[dict[str, str]] = {"cf-mitigated": "challenge"}
+
+    def on_challenge(self) -> None:
+        self.document_tab.respond(type(self).status, type(self).headers)
+
+
+class _DataDomeHeaderDriver(_HeaderChallengeDriver):
+    navigate_calls: ClassVar[int] = 0
+    bypass_calls: ClassVar[int] = 0
+    events: ClassVar[list[object]] = []
+    status = 403
+    headers: ClassVar[dict[str, str]] = {"x-datadome": "protected"}
+
+
+class _RaisingEscalatingDriver(_EscalatingDriver):
+    """The first navigation times out while a Cloudflare challenge is showing."""
+
+    navigate_calls: ClassVar[int] = 0
+    bypass_calls: ClassVar[int] = 0
+    events: ClassVar[list[object]] = []
+
+    def on_challenge(self) -> None:
+        raise TimeoutError("Navigation timeout after 15s")
 
 
 class _DataDomeEscalatingDriver(_EscalatingDriver):
@@ -230,51 +275,78 @@ class BrowserTierChallengeTests(unittest.TestCase):
         assert result.diagnostics.challenge is not None
         self.assertTrue(result.diagnostics.challenge.detected)
 
-    def test_cloudflare_challenge_escalates_to_bypass_strategy(self) -> None:
-        _EscalatingDriver.reset()
+    def _run_success(
+        self, driver_cls: type[_EscalatingDriver], request_id: str, **patches: Any
+    ) -> Any:
+        driver_cls.reset()
         payload = scrape_request(
             execution_mode=ExecutionMode.BROWSER,
             navigation_mode=NavigationMode.AUTO,
             max_retries=2,
         )
-        phases: list[WallPhase] = []
         real_timed = WorkLease.timed
 
         def spy(lease: WorkLease, phase: WallPhase) -> Any:
-            phases.append(phase)
+            driver_cls.events.append(phase)
             return real_timed(lease, phase)
 
         with tempfile.TemporaryDirectory() as tmp:
             engine = ScraperEngine(settings=get_settings(), runtime_root=Path(tmp))
             with (
-                patch("botasaurus.browser.Driver", _EscalatingDriver),
+                patch("botasaurus.browser.Driver", driver_cls),
                 patch.object(WorkLease, "timed", spy),
             ):
-                result = engine.execute(payload, request_id="req-escalate")
+                return engine.execute(payload, request_id=request_id)
+
+    def _assert_escalated(
+        self, driver_cls: type[_EscalatingDriver], result: Any
+    ) -> None:
         self.assertNotIsInstance(result, ScrapeError)
         self.assertEqual(result.diagnostics.attempts, 2)
         self.assertEqual(
             result.diagnostics.strategy_used, NavigationMode.GOOGLE_GET_BYPASS
         )
-        self.assertEqual(_EscalatingDriver.bypass_calls, 1)
-        self.assertIn(WallPhase.BYPASS, phases)
+        self.assertEqual(driver_cls.bypass_calls, 1)
 
-    def test_driver_signal_escalates_to_bypass_strategy(self) -> None:
-        _DriverSignalDriver.reset()
-        payload = scrape_request(
-            execution_mode=ExecutionMode.BROWSER,
+    def test_cloudflare_challenge_escalates_to_bypass_strategy(self) -> None:
+        result = self._run_success(_EscalatingDriver, "req-escalate")
+        self._assert_escalated(_EscalatingDriver, result)
+        events = _EscalatingDriver.events
+        # settle_page_state also times BYPASS, so pin the phase of each navigate.
+        self.assertEqual(events[events.index("nav:google_get") - 1], WallPhase.NAVIGATE)
+        self.assertEqual(events[events.index("nav:bypass") - 1], WallPhase.BYPASS)
+
+    def test_header_only_cloudflare_marker_escalates_post_settle(self) -> None:
+        result = self._run_success(_HeaderChallengeDriver, "req-header-cf")
+        self._assert_escalated(_HeaderChallengeDriver, result)
+
+    def test_navigation_timeout_on_cloudflare_challenge_escalates(self) -> None:
+        result = self._run_success(_RaisingEscalatingDriver, "req-exc-escalate")
+        self._assert_escalated(_RaisingEscalatingDriver, result)
+
+    def test_egress_block_at_escalation_is_returned_not_retried(self) -> None:
+        blocked = validation_error("https://example.com/", "blocked hop")
+        with patch(
+            "app.engine.browser_tier._egress_block", side_effect=[None, blocked]
+        ):
+            result = self._run_success(_EscalatingDriver, "req-egress")
+        self.assertIs(result, blocked)
+        self.assertEqual(_EscalatingDriver.bypass_calls, 0)
+
+    def test_datadome_header_block_post_settle_fails_closed(self) -> None:
+        result = self._execute(
+            _DataDomeHeaderDriver,
             navigation_mode=NavigationMode.AUTO,
             max_retries=2,
+            request_id="req-datadome-header",
         )
-        with tempfile.TemporaryDirectory() as tmp:
-            engine = ScraperEngine(settings=get_settings(), runtime_root=Path(tmp))
-            with patch("botasaurus.browser.Driver", _DriverSignalDriver):
-                result = engine.execute(payload, request_id="req-driver-signal")
-        self.assertNotIsInstance(result, ScrapeError)
-        self.assertEqual(result.diagnostics.attempts, 2)
-        self.assertEqual(
-            result.diagnostics.strategy_used, NavigationMode.GOOGLE_GET_BYPASS
-        )
+        self.assertEqual(result.error_category, ErrorCategory.CHALLENGE_BLOCK)
+        self.assertEqual(result.diagnostics.attempts, 1)
+        self.assertEqual(_DataDomeHeaderDriver.bypass_calls, 0)
+
+    def test_driver_signal_escalates_to_bypass_strategy(self) -> None:
+        result = self._run_success(_DriverSignalDriver, "req-driver-signal")
+        self._assert_escalated(_DriverSignalDriver, result)
 
     def test_datadome_challenge_does_not_escalate(self) -> None:
         result = self._execute(
