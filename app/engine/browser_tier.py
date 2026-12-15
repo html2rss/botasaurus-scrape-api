@@ -414,7 +414,7 @@ def run_browser_tier(
             strategy=None,
             started_monotonic=started_monotonic,
             exc=exc,
-            timeout_phase=TimeoutPhase.BOOT,
+            timeout_phase=None,
         )
     browser_ready_monotonic = time.monotonic()
     lease.mark(

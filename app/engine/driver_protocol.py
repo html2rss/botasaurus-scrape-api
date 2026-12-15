@@ -85,7 +85,9 @@ class DriverProtocol(Protocol):
 _STOPITERATION_RUNTIME = "StopIteration interacts badly with generators"
 
 
-def resolve_cdp_tab(driver: DriverProtocol) -> TabProtocol | None:
+def resolve_cdp_tab(
+    driver: DriverProtocol, wait_seconds: float = TAB_APPEAR_WAIT_SECONDS
+) -> TabProtocol | None:
     """Return the driver's real page ``Tab``, or ``None`` when there is none yet.
 
     Botasaurus exposes ``_tab`` as a property that calls ``get_first_tab()``.
@@ -95,13 +97,13 @@ def resolve_cdp_tab(driver: DriverProtocol) -> TabProtocol | None:
     ``Browser.update_targets`` can register a page as a bare ``Connection``
     (no CDP event API) before ``TargetCreated`` adds its ``Tab``, and
     ``get_first_tab`` returns the first. Only a ``Tab`` is returned: the real
-    one is polled for among ``browser.targets`` for ``TAB_APPEAR_WAIT_SECONDS``,
+    one is polled for among ``browser.targets`` for ``wait_seconds``,
     then the result is ``None``.
     """
     from botasaurus_driver.core.connection import Connection
     from botasaurus_driver.core.tab import Tab
 
-    deadline = time.monotonic() + TAB_APPEAR_WAIT_SECONDS
+    deadline = time.monotonic() + wait_seconds
     while True:
         try:
             tab = driver._tab  # pyright: ignore[reportPrivateUsage]

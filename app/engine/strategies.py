@@ -368,7 +368,8 @@ def apply_scrolling(driver: DriverProtocol) -> None:
 
 
 def harvest_xhr(collector: XhrCollector, driver: DriverProtocol) -> list[XhrResponse]:
-    tab = resolve_cdp_tab(driver)
+    # No poll: only configure_driver waits for a Tab to appear.
+    tab = resolve_cdp_tab(driver, wait_seconds=0.0)
     if tab is None:
         return collector.results()
     try:

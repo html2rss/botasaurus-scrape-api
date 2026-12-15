@@ -51,11 +51,10 @@ class ResolveCdpTabTests(unittest.TestCase):
 
     def test_only_bare_connection_is_no_tab(self) -> None:
         driver = _Driver([_bare_connection()])
-        with (
-            patch("app.engine.driver_protocol.TAB_APPEAR_WAIT_SECONDS", 0.0),
-            patch("app.engine.driver_protocol.time.sleep") as sleep,
-        ):
-            self.assertIsNone(resolve_cdp_tab(cast(DriverProtocol, driver)))
+        with patch("app.engine.driver_protocol.time.sleep") as sleep:
+            self.assertIsNone(
+                resolve_cdp_tab(cast(DriverProtocol, driver), wait_seconds=0.0)
+            )
         sleep.assert_not_called()
 
     def test_empty_browser_is_no_tab(self) -> None:
