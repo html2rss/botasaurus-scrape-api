@@ -188,10 +188,11 @@ def _escalates_to_bypass(
         or step_budget_left <= 0
     ):
         return False
-    vendor, _signal = describe_challenge(
+    vendor, signal = describe_challenge(
         assessment.detected_marker, blocked=assessment.blocked_detected
     )
-    return vendor == "cloudflare"
+    # The driver signal (vendor unknown) fires on Cloudflare Turnstile pages.
+    return vendor == "cloudflare" or signal == "driver"
 
 
 def _log_escalation(
@@ -224,7 +225,7 @@ def _surface_unclean(
     """Fail closed: surface an unclean assessment as challenge_block.
 
     The only soft-retry is `_escalates_to_bypass`: a Cloudflare challenge
-    escalates to `google_get_bypass` when a next attempt and step budget
+    (or driver bot signal) escalates to `google_get_bypass` when a next attempt and step budget
     remain. DataDome, unknown vendors, hard blocks, and egress blocks never
     escalate; they end here.
     """

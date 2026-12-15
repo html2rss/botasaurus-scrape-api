@@ -117,6 +117,17 @@ class _EscalatingDriver(_ScenarioDriver):
             self.page_html = type(self).challenge_html
 
 
+class _DriverSignalDriver(_EscalatingDriver):
+    """Clean-looking HTML, but the driver flags the page as bot-detected."""
+
+    navigate_calls: ClassVar[int] = 0
+    bypass_calls: ClassVar[int] = 0
+    challenge_html = "<html><body>Verify you are human</body></html>"
+
+    def is_bot_detected(self) -> bool:
+        return not type(self).bypass_calls
+
+
 class _DataDomeEscalatingDriver(_EscalatingDriver):
     navigate_calls: ClassVar[int] = 0
     bypass_calls: ClassVar[int] = 0
@@ -247,6 +258,23 @@ class BrowserTierChallengeTests(unittest.TestCase):
         )
         self.assertEqual(_EscalatingDriver.bypass_calls, 1)
         self.assertIn(WallPhase.BYPASS, phases)
+
+    def test_driver_signal_escalates_to_bypass_strategy(self) -> None:
+        _DriverSignalDriver.reset()
+        payload = scrape_request(
+            execution_mode=ExecutionMode.BROWSER,
+            navigation_mode=NavigationMode.AUTO,
+            max_retries=2,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = ScraperEngine(settings=get_settings(), runtime_root=Path(tmp))
+            with patch("botasaurus.browser.Driver", _DriverSignalDriver):
+                result = engine.execute(payload, request_id="req-driver-signal")
+        self.assertNotIsInstance(result, ScrapeError)
+        self.assertEqual(result.diagnostics.attempts, 2)
+        self.assertEqual(
+            result.diagnostics.strategy_used, NavigationMode.GOOGLE_GET_BYPASS
+        )
 
     def test_datadome_challenge_does_not_escalate(self) -> None:
         result = self._execute(
