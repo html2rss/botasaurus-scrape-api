@@ -3,6 +3,7 @@
 import errno
 import logging
 import time
+from collections.abc import Callable
 from urllib.parse import urlparse
 
 from app.config import Settings
@@ -96,14 +97,24 @@ def settle_page_state(
     target_url: str,
     collector: XhrCollector,
     lease: WorkLease,
+    *,
+    defers_bypass: Callable[[ChallengeAssessment], bool] | None = None,
 ) -> tuple[str, MetadataResult, ChallengeAssessment, list[XhrResponse]]:
     """Collect final page state, attempting one Cloudflare bypass on challenges.
+
+    ``defers_bypass`` names challenges the caller will hand to the bypass
+    strategy; for those the in-page bypass is skipped so one attempt never pays
+    for two bypasses, and the unclean assessment is returned as is.
 
     XHR harvest runs exactly once per attempt, after any bypass, so the
     consolidated pass captures post-bypass sub-resources.
     """
     html, meta, assessment = _page_state(driver, target_url, collector, lease)
     if assessment.is_clean:
+        with lease.timed(WallPhase.HARVEST):
+            return html, meta, assessment, harvest_xhr(collector, driver)
+
+    if defers_bypass is not None and defers_bypass(assessment):
         with lease.timed(WallPhase.HARVEST):
             return html, meta, assessment, harvest_xhr(collector, driver)
 
@@ -175,6 +186,64 @@ def _challenge_block_error(
     )
 
 
+def _escalates_to_bypass(
+    assessment: ChallengeAssessment,
+    strategy: NavigationMode,
+    next_strategy: NavigationMode | None,
+    step_budget_left: int,
+) -> bool:
+    """True when the bypass strategy can act on this challenge and may still run."""
+    if (
+        next_strategy is not NavigationMode.GOOGLE_GET_BYPASS
+        or strategy is NavigationMode.GOOGLE_GET_BYPASS
+        or not assessment.challenge_detected
+        or step_budget_left <= 0
+    ):
+        return False
+    vendor, signal = describe_challenge(
+        assessment.detected_marker, blocked=assessment.blocked_detected
+    )
+    # The driver signal (vendor unknown) fires on Cloudflare Turnstile pages.
+    return vendor == "cloudflare" or signal == "driver"
+
+
+def _begin_escalation(
+    listener: EgressListener | None,
+    collector: XhrCollector,
+    target_url: str,
+    request_id: str,
+    *,
+    attempt: int,
+    strategy: NavigationMode,
+    assessment: ChallengeAssessment,
+    step_budget_left: int,
+) -> ScrapeError | None:
+    """Prepare the bypass attempt; an egress block ends the scrape instead."""
+    if (
+        blocked := _egress_block(listener, collector, target_url, request_id)
+    ) is not None:
+        return blocked
+    vendor, signal = describe_challenge(
+        assessment.detected_marker, blocked=assessment.blocked_detected
+    )
+    log_event(
+        logger,
+        logging.INFO,
+        "scrape_challenge_escalated",
+        request_id=request_id,
+        host=urlparse(target_url).hostname,
+        attempt=attempt,
+        strategy=strategy.value,
+        next_strategy=NavigationMode.GOOGLE_GET_BYPASS.value,
+        marker=assessment.detected_marker,
+        vendor=vendor,
+        signal=signal,
+        step_budget_left_s=step_budget_left,
+    )
+    collector.reset()
+    return None
+
+
 def _surface_unclean(
     target_url: str,
     *,
@@ -184,7 +253,13 @@ def _surface_unclean(
     started_monotonic: float,
     assessment: ChallengeAssessment,
 ) -> ScrapeError:
-    """Fail closed: any unclean assessment is challenge_block (no soft-retry)."""
+    """Fail closed: surface an unclean assessment as challenge_block.
+
+    The only soft-retry is `_escalates_to_bypass`: a Cloudflare challenge
+    (or driver bot signal) escalates to `google_get_bypass` when a next attempt and step budget
+    remain. DataDome, unknown vendors, hard blocks, and egress blocks never
+    escalate; they end here.
+    """
     vendor, signal = describe_challenge(
         assessment.detected_marker, blocked=assessment.blocked_detected
     )
@@ -434,6 +509,7 @@ def run_browser_tier(
             # sub-request must not turn a later failure into an SSRF error.
             listener.clear_blocked()
         has_more = attempt_index < len(strategies)
+        next_strategy = strategies[attempt_index] if has_more else None
         lease.mark(
             TimeoutPhase.WORK,
             attempts=attempts,
@@ -452,7 +528,12 @@ def run_browser_tier(
                 started_monotonic=started_monotonic,
             )
         try:
-            with lease.timed(WallPhase.NAVIGATE):
+            navigate_phase = (
+                WallPhase.BYPASS
+                if strategy is NavigationMode.GOOGLE_GET_BYPASS
+                else WallPhase.NAVIGATE
+            )
+            with lease.timed(navigate_phase):
                 navigate(driver, target_url, strategy, step_budget)
             if (
                 blocked := _egress_block(listener, collector, target_url, request_id)
@@ -465,6 +546,24 @@ def run_browser_tier(
                     timeout_seconds=min(payload.wait_timeout_seconds, step_budget),
                 )
             if mid_wait is not None:
+                step_left = browser_step_budget_seconds(
+                    settings, started_monotonic, browser_ready_monotonic
+                )
+                if _escalates_to_bypass(mid_wait, strategy, next_strategy, step_left):
+                    if (
+                        blocked := _begin_escalation(
+                            listener,
+                            collector,
+                            target_url,
+                            request_id,
+                            attempt=attempts,
+                            strategy=strategy,
+                            assessment=mid_wait,
+                            step_budget_left=step_left,
+                        )
+                    ) is not None:
+                        return blocked
+                    continue
                 return _surface_unclean(
                     target_url,
                     request_id=request_id,
@@ -478,10 +577,41 @@ def run_browser_tier(
                 apply_scrolling(driver)
 
             html, meta, assessment, xhr_responses = settle_page_state(
-                driver, target_url, collector, lease
+                driver,
+                target_url,
+                collector,
+                lease,
+                defers_bypass=lambda found, current=strategy, upcoming=next_strategy: (
+                    _escalates_to_bypass(
+                        found,
+                        current,
+                        upcoming,
+                        browser_step_budget_seconds(
+                            settings, started_monotonic, browser_ready_monotonic
+                        ),
+                    )
+                ),
             )
 
             if not assessment.is_clean:
+                step_left = browser_step_budget_seconds(
+                    settings, started_monotonic, browser_ready_monotonic
+                )
+                if _escalates_to_bypass(assessment, strategy, next_strategy, step_left):
+                    if (
+                        blocked := _begin_escalation(
+                            listener,
+                            collector,
+                            target_url,
+                            request_id,
+                            attempt=attempts,
+                            strategy=strategy,
+                            assessment=assessment,
+                            step_budget_left=step_left,
+                        )
+                    ) is not None:
+                        return blocked
+                    continue
                 return _surface_unclean(
                     target_url,
                     request_id=request_id,
@@ -524,6 +654,27 @@ def run_browser_tier(
             ) is not None:
                 return blocked
             assessment = _inspect_assessment(driver, collector)
+            # A real navigation timeout consumes the step budget, so escalation
+            # here only fires for fast or non-timeout exceptions.
+            if assessment is not None and not assessment.is_clean:
+                step_left = browser_step_budget_seconds(
+                    settings, started_monotonic, browser_ready_monotonic
+                )
+                if _escalates_to_bypass(assessment, strategy, next_strategy, step_left):
+                    if (
+                        blocked := _begin_escalation(
+                            listener,
+                            collector,
+                            target_url,
+                            request_id,
+                            attempt=attempts,
+                            strategy=strategy,
+                            assessment=assessment,
+                            step_budget_left=step_left,
+                        )
+                    ) is not None:
+                        return blocked
+                    continue
             if assessment is None or not assessment.is_clean:
                 return _surface_unclean(
                     target_url,
