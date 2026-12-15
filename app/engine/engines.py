@@ -195,6 +195,14 @@ def get_engine(name: EngineName) -> BrowserEngine | RemoteEngine:
     return _ENGINES[name]
 
 
+def get_local_engine(name: EngineName) -> BrowserEngine:
+    """A driver-backed engine; warm spares and cold boots never target a remote one."""
+    engine = get_engine(name)
+    if isinstance(engine, RemoteEngine):
+        raise ValueError(f"engine {name} has no driver")
+    return engine
+
+
 def resolve_engine_name(settings: Settings) -> EngineName:
     """Service-side engine choice for one scrape (config default until S4's sampler)."""
     return settings.default_engine
@@ -202,7 +210,4 @@ def resolve_engine_name(settings: Settings) -> EngineName:
 
 def create_driver(fingerprint: DriverFingerprint, spare_dir: Path) -> DriverProtocol:
     """``DriverFactory`` for the warm pool and boot path: dispatch on the fingerprint."""
-    engine = get_engine(fingerprint.engine)
-    if isinstance(engine, RemoteEngine):
-        raise ValueError(f"engine {engine.name} has no driver")
-    return engine.create_driver(fingerprint, spare_dir)
+    return get_local_engine(fingerprint.engine).create_driver(fingerprint, spare_dir)

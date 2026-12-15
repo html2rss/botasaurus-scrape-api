@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from app.engine.driver_protocol import DriverProtocol, close_driver
-from app.engine.engines import get_engine
+from app.engine.engines import get_local_engine
 from app.infra.cgroup import cgroup_memory_under_pressure, read_cgroup_memory
 from app.logging_config import get_logger, log_event
 from app.schemas.enums import EngineName
@@ -448,7 +448,7 @@ class WarmDriverPool:
         fingerprint_hash = fingerprint.fingerprint_hash[:12]
         try:
             health_check = (
-                self._health_check or get_engine(fingerprint.engine).health_check
+                self._health_check or get_local_engine(fingerprint.engine).health_check
             )
             return health_check(driver)
         except Exception as exc:

@@ -39,6 +39,8 @@ from render_contract.v1 import (
 # Sidecar time outside the step budget (queueing, serialisation) before the
 # API gives up on the HTTP call itself.
 _HTTP_SLACK_SECONDS = 5
+_HTTP_OK = 200
+_HTTP_OVERLOADED = 429
 
 
 class RenderNavigationError(Exception):
@@ -181,9 +183,9 @@ class CamoufoxAttemptExecutor:
             headers={"content-type": "application/json"},
             timeout=budget_seconds + _HTTP_SLACK_SECONDS,
         )
-        if reply.status_code == httpx.codes.TOO_MANY_REQUESTS:
+        if reply.status_code == _HTTP_OVERLOADED:
             raise RenderOverloadedError("camoufox sidecar overloaded")
-        if reply.status_code != httpx.codes.OK:
+        if reply.status_code != _HTTP_OK:
             raise RenderNavigationError(f"camoufox sidecar HTTP {reply.status_code}")
         try:
             return RenderResponse.model_validate_json(reply.content)

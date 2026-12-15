@@ -99,6 +99,10 @@ class AttemptExecutor(Protocol):
         """Reason a hop of the main-frame navigation chain was refused, if any."""
         ...
 
+    def close(self) -> None:
+        """Release what the executor owns beyond the driver; idempotent."""
+        ...
+
 
 class BotasaurusAttemptExecutor:
     """Today's per-attempt navigate / wait / settle / harvest over a CDP driver."""
@@ -126,6 +130,10 @@ class BotasaurusAttemptExecutor:
         if self._listener is not None:
             self._listener.clear_blocked()
         self._collector.reset()
+
+    def close(self) -> None:
+        # The session owns the driver and its listener.
+        return None
 
     def egress_block_reason(self) -> str | None:
         if self._listener is None:
