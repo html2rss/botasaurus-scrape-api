@@ -13,6 +13,7 @@ from app.engine.budget import (
 )
 from app.engine.engines import get_engine, resolve_engine_name
 from app.engine.envelope import TIMEOUT_ERROR_BY_PHASE, build_error, build_success
+from app.engine.executor import AttemptExecutor
 from app.engine.session import ScrapeSession
 from app.engine.strategies import (
     configure_driver,
@@ -27,7 +28,6 @@ from app.infra.detector import (
     describe_challenge,
 )
 from app.infra.runtime_stats import home_is_writable, tmp_free_bytes
-from app.infra.xhr_collector import XhrCollector
 from app.logging_config import get_logger, log_event
 from app.schemas.enums import (
     ErrorCategory,
@@ -42,7 +42,6 @@ from app.schemas.response import (
     ScrapeSuccess,
     validation_error,
 )
-from app.security.egress_proxy import EgressListener, driver_listener
 
 logger = get_logger()
 
@@ -68,15 +67,10 @@ def _log_browser_boot_failed(
 
 
 def _egress_block(
-    listener: EgressListener | None,
-    collector: XhrCollector,
-    target_url: str,
-    request_id: str,
+    executor: AttemptExecutor, target_url: str, request_id: str
 ) -> ScrapeError | None:
     """Map a refused hop of the main-frame navigation chain to the SSRF error."""
-    if listener is None:
-        return None
-    reason = listener.main_frame_block(collector.main_frame_hosts)
+    reason = executor.egress_block_reason()
     if reason is None:
         return None
     return validation_error(target_url, reason, request_id=request_id)
@@ -128,8 +122,7 @@ def _escalates_to_bypass(
 
 
 def _begin_escalation(
-    listener: EgressListener | None,
-    collector: XhrCollector,
+    executor: AttemptExecutor,
     target_url: str,
     request_id: str,
     *,
@@ -139,9 +132,7 @@ def _begin_escalation(
     step_budget_left: int,
 ) -> ScrapeError | None:
     """Prepare the bypass attempt; an egress block ends the scrape instead."""
-    if (
-        blocked := _egress_block(listener, collector, target_url, request_id)
-    ) is not None:
+    if (blocked := _egress_block(executor, target_url, request_id)) is not None:
         return blocked
     vendor, signal = describe_challenge(
         assessment.detected_marker, blocked=assessment.blocked_detected
@@ -160,7 +151,6 @@ def _begin_escalation(
         signal=signal,
         step_budget_left_s=step_budget_left,
     )
-    collector.reset()
     return None
 
 
@@ -419,16 +409,9 @@ def run_browser_tier(
     )
 
     executor = engine.new_executor(driver, collector, lease, payload)
-    listener = driver_listener(driver)
-    if listener is not None:
-        # A warm spare's listener was built outside this request's context.
-        listener.attach_request()
     for attempt_index, strategy in enumerate(strategies, start=1):
         attempts = attempt_index
-        if listener is not None:
-            # Blocks are attributed per attempt: an earlier attempt's refused
-            # sub-request must not turn a later failure into an SSRF error.
-            listener.clear_blocked()
+        executor.begin_attempt()
         has_more = attempt_index < len(strategies)
         next_strategy = strategies[attempt_index] if has_more else None
         lease.mark(
@@ -461,9 +444,7 @@ def run_browser_tier(
                     ),
                 )
             ),
-            egress_check=lambda: _egress_block(
-                listener, collector, target_url, request_id
-            ),
+            egress_check=lambda: _egress_block(executor, target_url, request_id),
         )
         if result.blocked is not None:
             return result.blocked
@@ -480,16 +461,16 @@ def run_browser_tier(
                 attempt=attempt_index,
                 error=str(exc),
             )
-            if (
-                blocked := _egress_block(listener, collector, target_url, request_id)
-            ) is not None:
+            if (blocked := _egress_block(executor, target_url, request_id)) is not None:
                 return blocked
             assessment = executor.inspect_failure()
         else:
             assessment = result.mid_wait or result.assessment
-            if assessment is not None and assessment.is_clean:
-                meta = result.meta
-                assert meta is not None
+            if (
+                (meta := result.meta) is not None
+                and assessment is not None
+                and assessment.is_clean
+            ):
                 return build_success(
                     target_url,
                     request_id=request_id,
@@ -503,7 +484,7 @@ def run_browser_tier(
                     render_ms=elapsed_ms(started_monotonic),
                     execution_tier=ExecutionTier.BROWSER_DRIVER,
                     assessment=assessment,
-                    xhr_responses=result.xhr or [],
+                    xhr_responses=result.xhr,
                     cookies=result.cookies,
                 )
         if assessment is not None and not assessment.is_clean:
@@ -513,8 +494,7 @@ def run_browser_tier(
             if _escalates_to_bypass(assessment, strategy, next_strategy, step_left):
                 if (
                     blocked := _begin_escalation(
-                        listener,
-                        collector,
+                        executor,
                         target_url,
                         request_id,
                         attempt=attempts,
@@ -535,7 +515,6 @@ def run_browser_tier(
                 assessment=assessment or UNREADABLE_SURFACE,
             )
         if has_more:
-            collector.reset()
             continue
         return _tier_exception_error(
             target_url,

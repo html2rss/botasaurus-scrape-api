@@ -8,7 +8,7 @@ record phase timings themselves, so a remote executor may call
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from app.engine.driver_protocol import DriverProtocol
@@ -26,16 +26,18 @@ from app.infra.xhr_collector import XhrCollector
 from app.schemas.enums import NavigationMode, WallPhase
 from app.schemas.request import ScrapeRequest
 from app.schemas.response import ScrapeError, XhrResponse
+from app.security.egress_proxy import driver_listener
 
 
 @dataclass(frozen=True, slots=True)
 class AttemptResult:
     """What one attempt observed; the loop decides what it means.
 
-    Exactly one outcome is set: ``blocked`` (egress verdict from the loop's own
-    check), ``exc`` (the attempt raised; the loop derives timeout vs navigation
-    from it), ``mid_wait`` (challenge seen while waiting), or the settled page
-    (``html``, ``meta``, ``assessment``, ``xhr``, ``cookies``).
+    Exactly one outcome is set, checked at construction: ``blocked`` (egress
+    verdict from the loop's own check), ``exc`` (the attempt raised; the loop
+    derives timeout vs navigation from it), ``mid_wait`` (challenge seen while
+    waiting), or the settled page (``meta`` with its ``assessment``, plus
+    ``html``, ``xhr``, ``cookies``).
     """
 
     blocked: ScrapeError | None = None
@@ -44,11 +46,32 @@ class AttemptResult:
     html: str = ""
     meta: MetadataResult | None = None
     assessment: ChallengeAssessment | None = None
-    xhr: list[XhrResponse] | None = None
-    cookies: dict[str, str] | None = None
+    xhr: list[XhrResponse] = field(default_factory=list[XhrResponse])
+    cookies: dict[str, str] = field(default_factory=dict[str, str])
+
+    def __post_init__(self) -> None:
+        settled = self.meta is not None
+        if settled != (self.assessment is not None):
+            raise ValueError("a settled attempt needs both meta and assessment")
+        outcomes = [self.blocked, self.exc, self.mid_wait, self.meta]
+        if sum(outcome is not None for outcome in outcomes) != 1:
+            raise ValueError("an attempt result carries exactly one outcome")
 
 
 class AttemptExecutor(Protocol):
+    """One engine's way of running a single navigation attempt.
+
+    The attempt loop owns policy; an executor owns the driver (or sidecar) and
+    the per-attempt state it needs. It is built with the ``WorkLease`` and
+    records phase timings itself: a local executor wraps work in
+    ``lease.timed``, a remote one calls ``lease.record`` with the durations the
+    sidecar measured.
+    """
+
+    def begin_attempt(self) -> None:
+        """Reset per-attempt state (captured responses, refused-request blocks)."""
+        ...
+
     def run(
         self,
         strategy: NavigationMode,
@@ -59,14 +82,21 @@ class AttemptExecutor(Protocol):
     ) -> AttemptResult:
         """Run one attempt. Never raises for attempt failures; sets ``exc``.
 
-        ``egress_check`` is the loop's verdict on the navigation chain, called
-        once the main-frame navigation finished. ``defers_bypass`` names
-        challenges the loop will escalate, so no in-page bypass is spent on them.
+        ``egress_check`` and ``defers_bypass`` are local-only hooks. A remote
+        executor may ignore both: egress is network-enforced there and the loop
+        re-checks it before escalating or succeeding, and the sidecar has no
+        in-page bypass. A remote executor maps its wire error kind onto the
+        existing exception types (timeout vs navigation) so
+        ``is_timeout_exception`` keeps working.
         """
         ...
 
     def inspect_failure(self) -> ChallengeAssessment | None:
         """Best-effort assessment of the surface after a failed attempt."""
+        ...
+
+    def egress_block_reason(self) -> str | None:
+        """Reason a hop of the main-frame navigation chain was refused, if any."""
         ...
 
 
@@ -85,6 +115,22 @@ class BotasaurusAttemptExecutor:
         self._lease = lease
         self._payload = payload
         self._target_url = str(payload.url)
+        self._listener = driver_listener(driver)
+        if self._listener is not None:
+            # A warm spare's listener was built outside this request's context.
+            self._listener.attach_request()
+
+    def begin_attempt(self) -> None:
+        # Blocks are attributed per attempt: an earlier attempt's refused
+        # sub-request must not turn a later failure into an SSRF error.
+        if self._listener is not None:
+            self._listener.clear_blocked()
+        self._collector.reset()
+
+    def egress_block_reason(self) -> str | None:
+        if self._listener is None:
+            return None
+        return self._listener.main_frame_block(self._collector.main_frame_hosts)
 
     def run(
         self,

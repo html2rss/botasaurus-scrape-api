@@ -322,7 +322,7 @@ class BrowserTierChallengeTests(unittest.TestCase):
         result = self._run_success(_EscalatingDriver, "req-escalate")
         self._assert_escalated(_EscalatingDriver, result)
         events = _EscalatingDriver.events
-        # settle_page_state also times BYPASS, so pin the phase of each navigate.
+        # the executor's settle also times BYPASS, so pin the phase of each navigate.
         self.assertEqual(events[events.index("nav:google_get") - 1], WallPhase.NAVIGATE)
         self.assertEqual(events[events.index("nav:bypass") - 1], WallPhase.BYPASS)
 
