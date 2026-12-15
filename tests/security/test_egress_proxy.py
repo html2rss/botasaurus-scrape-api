@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import os
 import socket
 import tempfile
 import threading
@@ -15,7 +16,12 @@ from unittest.mock import patch
 
 from app.logging_config import get_logger, request_log_context
 from app.security import egress_proxy
-from app.security.egress_proxy import EgressListener, Streams
+from app.security.egress_proxy import (
+    Connector,
+    EgressListener,
+    HostResolver,
+    Streams,
+)
 from app.security.url_guard import PinnedHost, UrlGuard
 
 PUBLIC_IP = "93.184.215.14"
@@ -77,6 +83,157 @@ class _RecordingConnect:
     async def __call__(self, host: str, port: int) -> Streams:
         self.calls.append((host, port))
         return await asyncio.open_connection("127.0.0.1", self._origin_port)
+
+
+def _remote_exchange(listener: EgressListener, raw: bytes, host: str) -> bytes:
+    with socket.create_connection((host, listener.port), timeout=5) as sock:
+        sock.sendall(raw)
+        sock.shutdown(socket.SHUT_WR)
+        chunks: list[bytes] = []
+        while chunk := sock.recv(65536):
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _basic(url: str) -> bytes:
+    token = url.split("://", 1)[1].split("@", 1)[0].encode()
+    return b"Proxy-Authorization: Basic " + base64.b64encode(token) + b"\r\n"
+
+
+class RemoteListenerTests(unittest.TestCase):
+    HOST = "127.0.0.1"  # connect target; the bind is the wildcard
+
+    def _listener(
+        self,
+        *,
+        resolve: HostResolver = UrlGuard.resolve_host,
+        connect: Connector | None = None,
+    ) -> EgressListener:
+        bind, advertise = "0.0.0.0", "egress.internal"
+        if connect is None:
+            return EgressListener(
+                bind_host=bind, advertise_host=advertise, resolve=resolve
+            )
+        return EgressListener(
+            bind_host=bind, advertise_host=advertise, resolve=resolve, connect=connect
+        )
+
+    def test_default_stays_loopback_without_auth_even_with_env(self) -> None:
+        with (
+            patch.dict(os.environ, {"EGRESS_BIND_HOST": "0.0.0.0"}),
+            EgressListener() as listener,
+        ):
+            self.assertEqual(listener.url, f"http://127.0.0.1:{listener.port}")
+            self.assertEqual(
+                listener.proxy_url_for_remote(), f"http://127.0.0.1:{listener.port}"
+            )
+            reply = _exchange(listener, b"CONNECT 10.0.0.1:443 HTTP/1.1\r\n\r\n")
+        self.assertTrue(reply.startswith(b"HTTP/1.1 403"))
+
+    def test_settings_default_bind_host(self) -> None:
+        from app.config import Settings
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("EGRESS_BIND_HOST", None)
+            os.environ.pop("EGRESS_ADVERTISE_HOST", None)
+            settings = Settings(_env_file=None)  # type: ignore[call-arg]
+        self.assertEqual(settings.egress_bind_host, "127.0.0.1")
+        self.assertIsNone(settings.egress_advertise_host)
+
+    def test_off_loopback_bind_and_advertised_url(self) -> None:
+        with self._listener() as listener:
+            url = listener.proxy_url_for_remote()
+            self.assertRegex(
+                url, rf"^http://egress:[\w-]+@egress\.internal:{listener.port}$"
+            )
+            self.assertIn(
+                f"--proxy-server=http://127.0.0.1:{listener.port}",
+                listener.chrome_arguments,
+            )
+
+    def test_wildcard_bind_needs_advertise_host(self) -> None:
+        with self.assertRaises(ValueError):
+            EgressListener(bind_host="0.0.0.0")
+
+    def test_localhost_literal_is_loopback_and_unparsable_is_not(self) -> None:
+        self.assertTrue(egress_proxy.is_loopback_host("localhost"))
+        self.assertTrue(egress_proxy.is_loopback_host("::1"))
+        self.assertFalse(egress_proxy.is_loopback_host("egress-api"))
+        self.assertFalse(egress_proxy.is_loopback_host("10.0.0.5"))
+
+    def test_missing_or_wrong_credential_gets_407_without_dialing(self) -> None:
+        connect = _RecordingConnect(origin_port=9)
+        resolve = partial(UrlGuard.resolve_host, resolver=_resolver([PUBLIC_IP]))
+        with self._listener(resolve=resolve, connect=connect) as listener:
+            for head in (
+                b"",
+                b"Proxy-Authorization: Basic "
+                + base64.b64encode(b"egress:nope")
+                + b"\r\n",
+                b"Proxy-Authorization: Bearer abc\r\n",
+            ):
+                for line in (
+                    b"CONNECT pub.example:443 HTTP/1.1\r\n",
+                    b"GET http://pub.example/ HTTP/1.1\r\n",
+                ):
+                    with self.subTest(head=head, line=line):
+                        reply = _remote_exchange(
+                            listener, line + head + b"\r\n", self.HOST
+                        )
+                        self.assertTrue(reply.startswith(b"HTTP/1.1 407"))
+                        self.assertIn(b"Proxy-Authenticate: Basic", reply)
+        self.assertEqual(connect.calls, [])
+        self.assertEqual(listener.blocked, {})
+
+    def test_correct_credential_passes(self) -> None:
+        origin = _Origin(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        connect = _RecordingConnect(origin.port)
+        resolve = partial(UrlGuard.resolve_host, resolver=_resolver([PUBLIC_IP]))
+        with self._listener(resolve=resolve, connect=connect) as listener:
+            auth = _basic(listener.proxy_url_for_remote())
+            reply = _remote_exchange(
+                listener,
+                b"GET http://pub.example/ HTTP/1.1\r\n" + auth + b"\r\n",
+                self.HOST,
+            )
+        self.assertTrue(reply.endswith(b"ok"))
+        self.assertEqual(connect.calls, [(PUBLIC_IP, 80)])
+        self.assertNotIn(b"Proxy-Authorization", origin.received)
+
+    def test_credentials_are_isolated_between_listeners(self) -> None:
+        connect = _RecordingConnect(origin_port=9)
+        with self._listener(connect=connect) as a, self._listener(connect=connect) as b:
+            self.assertNotEqual(
+                a.proxy_url_for_remote().split("@")[0],
+                b.proxy_url_for_remote().split("@")[0],
+            )
+            reply = _remote_exchange(
+                b,
+                b"CONNECT pub.example:443 HTTP/1.1\r\n"
+                + _basic(a.proxy_url_for_remote())
+                + b"\r\n",
+                self.HOST,
+            )
+        self.assertTrue(reply.startswith(b"HTTP/1.1 407"))
+        self.assertEqual(connect.calls, [])
+
+    def test_ssrf_guard_still_blocks_private_targets_with_credential(self) -> None:
+        connect = _RecordingConnect(origin_port=9)
+        with self._listener(connect=connect) as listener:
+            auth = _basic(listener.proxy_url_for_remote())
+            for target in (
+                "10.0.0.1:443",
+                f"127.0.0.1:{listener.port}",
+                "169.254.169.254:80",
+            ):
+                with self.subTest(target=target):
+                    reply = _remote_exchange(
+                        listener,
+                        f"CONNECT {target} HTTP/1.1\r\n".encode() + auth + b"\r\n",
+                        self.HOST,
+                    )
+                    self.assertTrue(reply.startswith(b"HTTP/1.1 403"))
+        self.assertEqual(connect.calls, [])
 
 
 class EgressListenerTests(unittest.TestCase):

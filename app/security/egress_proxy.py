@@ -12,8 +12,11 @@ upstream receives the hostname and resolves it on its own network.
 
 import asyncio
 import base64
+import hmac
+import ipaddress
 import json
 import logging
+import secrets
 import threading
 import time
 import weakref
@@ -51,6 +54,13 @@ _FORBIDDEN = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\
 _BAD_GATEWAY = (
     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 )
+_PROXY_AUTH_REQUIRED = (
+    b"HTTP/1.1 407 Proxy Authentication Required\r\n"
+    b'Proxy-Authenticate: Basic realm="egress"\r\n'
+    b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+)
+_REMOTE_USER = "egress"
+_WILDCARD_HOSTS = frozenset({"0.0.0.0", "::", ""})
 _ESTABLISHED = b"HTTP/1.1 200 Connection Established\r\n\r\n"
 
 # getaddrinfo is blocking and cannot be cancelled; a dedicated pool keeps slow
@@ -117,18 +127,46 @@ def _split_authority(authority: str, default_port: int) -> tuple[str, int]:
     return parsed.hostname, parsed.port or default_port
 
 
+def is_loopback_host(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 class EgressListener:
-    """One loopback proxy listener; ``upstream`` is the user's optional next hop."""
+    """One proxy listener; ``upstream`` is the user's optional next hop.
+
+    Loopback and unauthenticated by default (Chromium cannot send proxy
+    credentials). A caller serving a browser in another container passes
+    ``bind_host``; off loopback, every request must carry this listener's
+    random Basic credential, which ``proxy_url_for_remote`` embeds.
+    """
 
     def __init__(
         self,
         upstream: str | None = None,
         *,
+        bind_host: str = "127.0.0.1",
+        advertise_host: str | None = None,
         resolve: HostResolver = UrlGuard.resolve_host,
         connect: Connector = _open_tcp,
     ) -> None:
         self._resolve = resolve
         self._connect = connect
+        self._bind_host = bind_host
+        self._advertise_host = advertise_host
+        self._credential: str | None = (
+            None if is_loopback_host(bind_host) else secrets.token_urlsafe(32)
+        )
+        if (
+            self._credential is not None
+            and not (advertise_host or "").strip()
+            and bind_host in _WILDCARD_HOSTS
+        ):
+            raise ValueError("a wildcard bind_host needs an advertise_host")
         self._upstream_host: str | None = None
         self._upstream_port = 0
         self._upstream_auth: str | None = None
@@ -154,7 +192,9 @@ class EgressListener:
         self._closed = False
         self._loop = _shared_loop()
         self._server = asyncio.run_coroutine_threadsafe(
-            asyncio.start_server(self._handle, "127.0.0.1", 0, limit=_HEAD_LIMIT),
+            asyncio.start_server(
+                self._handle, self._bind_host or None, 0, limit=_HEAD_LIMIT
+            ),
             self._loop,
         ).result(timeout=5)
         self.port: int = self._server.sockets[0].getsockname()[1]
@@ -162,6 +202,29 @@ class EgressListener:
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}"
+
+    def proxy_url_for_remote(self) -> str:
+        """Proxy URL for a browser in another container, credential included."""
+        host = self._advertise_host or self._bind_host
+        if ":" in host:
+            host = f"[{host}]"
+        auth = f"{_REMOTE_USER}:{self._credential}@" if self._credential else ""
+        return f"http://{auth}{host}:{self.port}"
+
+    def _authorized(self, header_lines: list[str]) -> bool:
+        if self._credential is None:
+            return True
+        expected = base64.b64encode(f"{_REMOTE_USER}:{self._credential}".encode())
+        for line in header_lines:
+            name, _, value = line.partition(":")
+            if name.strip().lower() != "proxy-authorization":
+                continue
+            scheme, _, token = value.strip().partition(" ")
+            if scheme.lower() == "basic" and hmac.compare_digest(
+                token.strip().encode("latin-1"), expected
+            ):
+                return True
+        return False
 
     @property
     def chrome_arguments(self) -> list[str]:
@@ -365,6 +428,9 @@ class EgressListener:
             )
             request_line, *header_lines = head.decode("latin-1").split("\r\n")
             method, target, version = request_line.split(" ", 2)
+            if not self._authorized(header_lines):
+                writer.write(_PROXY_AUTH_REQUIRED)
+                return
             if method.upper() == "CONNECT":
                 host, port = _split_authority(target, 443)
                 (up_reader, up_writer), authority = await self._open_destination(
