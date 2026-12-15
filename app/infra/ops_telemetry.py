@@ -94,7 +94,7 @@ def is_service_side_failure(result: ScrapeError) -> bool:
     Queue/boot timeouts (capacity, Chromium start) and failures before any
     navigation attempt (boot, storage) are actionable. Work-phase timeouts,
     navigation errors on the target and anti-bot blocks are expected product
-    outcomes and are tracked as OpenTelemetry metrics/traces instead.
+    outcomes and are recorded in the `scrape_finished` log event, not Sentry.
     """
     diagnostics = result.diagnostics
     if result.error_category == ErrorCategory.TIMEOUT:
