@@ -46,7 +46,6 @@ class StrategyTests(unittest.TestCase):
         self,
     ) -> None:
         mock_driver = MagicMock()
-        mock_driver._tab = None
         mock_driver.add_cookies.side_effect = [RuntimeError("bad cookie"), None]
         payload = scrape_request(cookies={"bad": "x", "ok": "y"})
         configure_driver(
