@@ -110,13 +110,18 @@ def _auth_line(pair: str, name: str = "Proxy-Authorization", scheme: str = "Basi
     return f"{name}: {scheme} {token}\r\n".encode()
 
 
+def _public_resolver(host: str, port: int | None) -> Sequence[str]:
+    del host, port
+    return [PUBLIC_IP]
+
+
 class _CountingResolve:
     def __init__(self) -> None:
         self.calls = 0
 
     def __call__(self, host: str, port: int) -> PinnedHost | ValidationResult:
         self.calls += 1
-        return UrlGuard.resolve_host(host, port, resolver=lambda *_: [PUBLIC_IP])
+        return UrlGuard.resolve_host(host, port, resolver=_public_resolver)
 
 
 class RemoteListenerTests(unittest.TestCase):
@@ -372,6 +377,7 @@ class RemoteListenerTests(unittest.TestCase):
                     self.assertEqual(extra.recv(1024), b"")
             finally:
                 idle.close()
+            reply = b""
             for _ in range(40):
                 reply = _remote_exchange(
                     listener, b"CONNECT pub.example:443 HTTP/1.1\r\n\r\n", self.HOST
