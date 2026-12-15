@@ -4,6 +4,7 @@ import unittest
 from typing import Any
 from unittest.mock import patch
 
+from playwright.async_api import Error as PlaywrightError
 from sidecar import turnstile
 
 CHALLENGE = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile"
@@ -30,7 +31,7 @@ class Box:
 
     async def bounding_box(self, timeout: float = 0) -> dict[str, float] | None:
         if self._box is RAISES:
-            raise TimeoutError("no checkbox")
+            raise PlaywrightError("no checkbox")
         return self._box
 
 
@@ -51,7 +52,7 @@ class Page:
 
     def __init__(
         self,
-        probe: dict[str, bool],
+        probe: dict[str, bool] | Exception,
         frames: list[Frame] | None = None,
         clears_on_click: bool = True,
     ) -> None:
@@ -62,8 +63,15 @@ class Page:
 
     async def evaluate(self, _js: str) -> dict[str, bool]:
         if self.mouse.clicks and self._clears:
-            return {"interstitial": False, "widget": True, "token": True}
+            return probe(interstitial=False, widget=True, token=True)
+        if isinstance(self._probe, Exception):
+            raise self._probe
         return self._probe
+
+
+def probe(**flags: bool) -> dict[str, bool]:
+    base = {"interstitial": False, "widget": False, "token": False, "thin": True}
+    return {**base, **flags}
 
 
 class Context:
@@ -83,15 +91,18 @@ class TurnstileTest(unittest.TestCase):
 
     def test_non_cloudflare_page_is_never_clicked(self) -> None:
         page = Page(
-            {"interstitial": False, "widget": False, "token": False},
-            frames=[Frame("https://example.com/embed")],
+            probe(thin=False),
+            frames=[
+                Frame(CHALLENGE, {"x": 0, "y": 0, "width": 10, "height": 10}),
+                Frame("https://example.com/embed"),
+            ],
         )
         self.assertFalse(run(page))
         self.assertEqual(page.mouse.clicks, [])
 
     def test_interstitial_clicks_the_checkbox_once_and_clears(self) -> None:
         page = Page(
-            {"interstitial": True, "widget": False, "token": False},
+            probe(interstitial=True, widget=False, token=False),
             frames=[Frame(CHALLENGE, {"x": 10, "y": 20, "width": 20, "height": 20})],
         )
         self.assertTrue(run(page))
@@ -99,7 +110,7 @@ class TurnstileTest(unittest.TestCase):
 
     def test_falls_back_to_the_iframe_offset_when_checkbox_is_unreachable(self) -> None:
         page = Page(
-            {"interstitial": True, "widget": False, "token": False},
+            probe(interstitial=True, widget=False, token=False),
             frames=[Frame(CHALLENGE)],
         )
         self.assertTrue(run(page))
@@ -108,7 +119,7 @@ class TurnstileTest(unittest.TestCase):
 
     def test_clicks_at_most_once_when_the_challenge_stays(self) -> None:
         page = Page(
-            {"interstitial": True, "widget": False, "token": False},
+            probe(interstitial=True, widget=False, token=False),
             frames=[Frame(CHALLENGE, {"x": 0, "y": 0, "width": 10, "height": 10})],
             clears_on_click=False,
         )
@@ -117,14 +128,72 @@ class TurnstileTest(unittest.TestCase):
 
     def test_already_solved_widget_is_not_clicked(self) -> None:
         page = Page(
-            {"interstitial": False, "widget": True, "token": True},
+            probe(interstitial=False, widget=True, token=True),
             frames=[Frame(CHALLENGE, {"x": 0, "y": 0, "width": 10, "height": 10})],
         )
         self.assertFalse(run(page))
         self.assertEqual(page.mouse.clicks, [])
 
+    def test_widget_on_a_content_page_is_a_no_op(self) -> None:
+        page = Page(
+            probe(widget=True, thin=False),
+            frames=[Frame(CHALLENGE, {"x": 0, "y": 0, "width": 10, "height": 10})],
+        )
+        start = time.monotonic()
+        self.assertFalse(run(page))
+        self.assertLess(time.monotonic() - start, 0.2)
+        self.assertEqual(page.mouse.clicks, [])
+
+    def test_bare_widget_page_is_clicked(self) -> None:
+        page = Page(
+            probe(widget=True),
+            frames=[Frame(CHALLENGE, {"x": 0, "y": 0, "width": 10, "height": 10})],
+        )
+        self.assertTrue(run(page))
+
+    def test_interstitial_with_only_a_foreign_frame_is_never_clicked(self) -> None:
+        page = Page(
+            probe(interstitial=True),
+            frames=[
+                Frame(
+                    "https://example.com/embed",
+                    {"x": 0, "y": 0, "width": 9, "height": 9},
+                )
+            ],
+        )
+        self.assertFalse(run(page, wait_s=0.3))
+        self.assertEqual(page.mouse.clicks, [])
+
+    def test_gives_up_when_no_checkbox_appears(self) -> None:
+        page = Page(probe(interstitial=True))
+        start = time.monotonic()
+        with patch.object(turnstile, "FRAME_WAIT_S", 0.05):
+            self.assertFalse(run(page, wait_s=5.0))
+        self.assertLess(time.monotonic() - start, 1.0)
+
+    def test_closed_page_ends_solve_with_the_error(self) -> None:
+        page = Page(PlaywrightError("Target page, context or browser has been closed"))
+        with self.assertRaises(PlaywrightError):
+            run(page)
+
+    def test_navigation_mid_probe_is_retried(self) -> None:
+        page = Page(PlaywrightError("Execution context was destroyed"))
+        self.assertFalse(run(page, wait_s=0.1))
+
+    def test_a_hung_call_is_bounded(self) -> None:
+        class Hung(Page):
+            async def evaluate(self, _js: str) -> dict[str, bool]:
+                await asyncio.sleep(10)
+                return probe()
+
+        with (
+            patch.object(turnstile, "CALL_TIMEOUT_S", 0.05),
+            self.assertRaises(TimeoutError),
+        ):
+            run(Hung(probe()))
+
     def test_wait_is_bounded_by_the_given_budget(self) -> None:
-        page = Page({"interstitial": True, "widget": False, "token": False})
+        page = Page(probe(interstitial=True, widget=False, token=False))
         start = time.monotonic()
         self.assertFalse(run(page, wait_s=0.3))
         self.assertLess(time.monotonic() - start, 1.0)

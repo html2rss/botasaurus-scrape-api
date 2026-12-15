@@ -311,11 +311,9 @@ class CamoufoxBackend:
         if signals.bypass_attempted:
             tracker.phase = "bypass"
             t = time.monotonic()
-            wait_s = min(
-                self._settings.bypass_wait_s, remaining_ms() / 1000 - _HARVEST_RESERVE_S
+            await _run_bypass(
+                page, context, self._settings.bypass_wait_s, remaining_ms() / 1000
             )
-            if wait_s > 0:
-                await turnstile.solve(page, context, wait_s)
             phase_ms.bypass = _ms(t)
 
         tracker.phase = "harvest"
@@ -344,6 +342,19 @@ class CamoufoxBackend:
             phase_ms=phase_ms,
             signals=signals,
         )
+
+
+async def _run_bypass(
+    page: Any, context: Any, max_wait_s: float, remaining_s: float
+) -> None:
+    """Best effort: a failed or timed-out solve never aborts the render, so harvest still runs."""
+    wait_s = min(max_wait_s, remaining_s - _HARVEST_RESERVE_S)
+    if wait_s <= 0:
+        return
+    try:
+        await asyncio.wait_for(turnstile.solve(page, context, wait_s), wait_s)
+    except Exception as exc:
+        log.warning("turnstile bypass ended early: %s", type(exc).__name__)
 
 
 _SCROLL_JS = "async()=>{for(let i=0;i<5;i++){window.scrollBy(0,innerHeight);await new Promise(r=>setTimeout(r,200))}}"
