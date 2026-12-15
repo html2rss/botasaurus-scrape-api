@@ -45,7 +45,7 @@ curl -s -X POST http://localhost:4010/scrape \
 
 The request and response fields, status codes and error categories are defined in [`openapi.yaml`](openapi.yaml). A running container also serves `/openapi.json`, `/docs` and `/redoc`.
 
-Images are published to Docker Hub as `html2rss/botasaurus-scrape-api`, tagged `latest` and the full commit SHA, after CI passes on `main`.
+Images are published to Docker Hub as `html2rss/botasaurus-scrape-api` and, for the Camoufox sidecar, `html2rss/camoufox-sidecar`, each tagged `latest` and the full commit SHA, after CI passes on `main`.
 
 ## Documentation
 
