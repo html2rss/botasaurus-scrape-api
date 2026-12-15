@@ -1,7 +1,12 @@
 """Browser navigation strategies and driver interaction helpers."""
 
+import itertools
+import json
 import logging
 import re
+from collections.abc import Callable
+from queue import Queue
+from typing import Any
 from urllib.parse import urlparse
 
 from app.engine.driver_protocol import DriverProtocol, TabProtocol, resolve_cdp_tab
@@ -179,6 +184,33 @@ def _fetch_safe(name: str, value: str) -> bool:
             return True
 
 
+_RESUME_ID_BASE = 1 << 30  # clear of the vendor's command ids
+
+
+class _ResumeReplies(Queue[dict[str, Any]]):
+    """Reply queue that takes the replies to override resumes off the shared queue.
+
+    ``put`` runs on the CDP listener thread. Resume replies never reach a waiter,
+    so nothing blocks and no other reply is consumed; an error reply is handed
+    to ``on_rejected`` with the paused request's id and the error code (the
+    message may echo header values, so it is dropped).
+    """
+
+    def __init__(self, on_rejected: Callable[[str, object], None]) -> None:
+        super().__init__()
+        self.pending: dict[int, str] = {}
+        self._on_rejected = on_rejected
+
+    def put(
+        self, item: dict[str, Any], block: bool = True, timeout: float | None = None
+    ) -> None:
+        reply_id = item.get("id")
+        if not isinstance(reply_id, int) or reply_id < _RESUME_ID_BASE:
+            super().put(item, block, timeout)
+        elif (request_id := self.pending.pop(reply_id, None)) and "error" in item:
+            self._on_rejected(request_id, item["error"].get("code"))
+
+
 def scope_headers_to_origin(
     tab: TabProtocol, target_url: str, headers: dict[str, str]
 ) -> None:
@@ -216,10 +248,38 @@ def scope_headers_to_origin(
         except Exception as exc:
             log_event(logger, logging.WARNING, "scoped_headers_failed", error=str(exc))
         # Runs on the CDP listener thread: waiting for the reply would deadlock.
-        tab.send(
-            cdp.fetch.continue_request(event.request_id, headers=override),
-            wait_for_response=False,
+        if override is not None:
+            try:
+                resume_id = next(resume_counter)
+                replies.pending[resume_id] = event.request_id
+                command = next(
+                    cdp.fetch.continue_request(event.request_id, headers=override)
+                )
+                tab.websocket.send(json.dumps({"id": resume_id, **command}))
+                return
+            except Exception as exc:
+                log_event(
+                    logger, logging.WARNING, "scoped_headers_failed", error=str(exc)
+                )
+        resume_plain(event.request_id)
+
+    def resume_plain(request_id: cdp.fetch.RequestId) -> None:
+        tab.send(cdp.fetch.continue_request(request_id), wait_for_response=False)
+
+    def on_rejected(request_id: str, code: object) -> None:
+        # Chromium refused the override, so the request is still paused.
+        log_event(
+            logger,
+            logging.WARNING,
+            "scoped_headers_rejected",
+            names=",".join(sorted(safe)),
+            code=str(code),
         )
+        resume_plain(cdp.fetch.RequestId(request_id))
+
+    resume_counter = itertools.count(_RESUME_ID_BASE)
+    replies = _ResumeReplies(on_rejected)
+    tab.queue = replies
 
     tab.add_handler(cdp.fetch.RequestPaused, on_paused)
     # The handler makes the next send enable Fetch for every URL first; this

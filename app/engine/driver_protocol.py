@@ -24,6 +24,11 @@ class CdpTabProtocol(Protocol):
 
 
 class TabProtocol(CdpTabProtocol, Protocol):
+    # Instance attributes of the vendor ``Connection``; ``queue`` receives every
+    # command reply from the listener thread, ``websocket`` sends raw frames.
+    websocket: Any
+    queue: Any
+
     def block_urls(self, urls: list[str]) -> None: ...
 
 

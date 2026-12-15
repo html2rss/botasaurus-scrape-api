@@ -89,6 +89,20 @@ class BrowserHeaderScopeTests(unittest.TestCase):
         self.assertEqual(driver.tab.pause(TARGET), {"X-Api-Key": "secret"})
         self.assertEqual(_driver_for({"Host": "x.test"}).state.fetch_patterns, [])
 
+    def test_rejected_override_resumes_plain_and_logs_names_only(self) -> None:
+        driver = _driver_for(HEADERS)
+        driver.tab.reject_overrides = True
+
+        with self.assertLogs("botasaurus_scrape_api", level="WARNING") as logs:
+            self.assertIsNone(driver.tab.pause(TARGET))
+
+        self.assertEqual(len(driver.tab.rejected), 1)
+        self.assertNotIn("headers", driver.tab.continued[-1])
+        output = "\n".join(logs.output)
+        self.assertIn("scoped_headers_rejected", output)
+        self.assertIn("Accept-Language,X-Api-Key", output)
+        self.assertNotIn("secret", output)
+
     def test_no_interception_without_headers(self) -> None:
         no_headers: tuple[dict[str, str] | None, ...] = (None, {})
         for headers in no_headers:
