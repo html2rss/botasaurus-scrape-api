@@ -8,6 +8,11 @@ from app.config import Settings
 # total scrape clock (Chromium boot is not free).
 MIN_ESCALATE_REMAINING_SECONDS = 8
 
+# A page target can appear as a bare Connection before Botasaurus builds its
+# Tab (TargetCreated lags Target.getTargets); poll this long, in these steps.
+TAB_APPEAR_WAIT_SECONDS = 1.0
+TAB_APPEAR_POLL_SECONDS = 0.05
+
 
 def now_monotonic() -> float:
     return time.monotonic()

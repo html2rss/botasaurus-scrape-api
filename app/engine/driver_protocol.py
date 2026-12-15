@@ -5,8 +5,10 @@ Every member is verified against the real ``Driver``/``Tab`` classes in
 """
 
 import logging
+import time
 from typing import Any, Protocol
 
+from app.engine.budget import TAB_APPEAR_POLL_SECONDS, TAB_APPEAR_WAIT_SECONDS
 from app.logging_config import get_logger, log_event
 from app.security.egress_proxy import release_driver
 
@@ -30,6 +32,10 @@ class TabProtocol(CdpTabProtocol, Protocol):
     queue: Any
 
     def block_urls(self, urls: list[str]) -> None: ...
+
+
+class BrowserProtocol(Protocol):
+    targets: list[Any]
 
 
 class DriverRequestResponseProtocol(Protocol):
@@ -72,28 +78,52 @@ class DriverProtocol(Protocol):
     @property
     def _tab(self) -> TabProtocol: ...
 
+    # Instance attribute set in ``Driver.__init__`` (checked in test_driver_contract).
+    _browser: BrowserProtocol
+
 
 _STOPITERATION_RUNTIME = "StopIteration interacts badly with generators"
 
 
-def resolve_cdp_tab(driver: DriverProtocol) -> TabProtocol | None:
-    """Return ``driver._tab``, or ``None`` when the browser has no page yet.
+def resolve_cdp_tab(
+    driver: DriverProtocol, wait_seconds: float = TAB_APPEAR_WAIT_SECONDS
+) -> TabProtocol | None:
+    """Return the driver's real page ``Tab``, or ``None`` when there is none yet.
 
     Botasaurus exposes ``_tab`` as a property that calls ``get_first_tab()``.
     An empty browser raises ``StopIteration``; a generator boundary turns that
     into ``RuntimeError``. Both are treated as no tab.
+
+    ``Browser.update_targets`` can register a page as a bare ``Connection``
+    (no CDP event API) before ``TargetCreated`` adds its ``Tab``, and
+    ``get_first_tab`` returns the first. Only a ``Tab`` is returned: the real
+    one is polled for among ``browser.targets`` for ``wait_seconds``,
+    then the result is ``None``.
     """
-    try:
-        tab = driver._tab  # pyright: ignore[reportPrivateUsage]
-    except StopIteration as exc:
-        logger.debug("driver_tab_unavailable error=%s", exc)
-        return None
-    except RuntimeError as exc:
-        if _STOPITERATION_RUNTIME not in str(exc):
-            raise
-        logger.debug("driver_tab_unavailable error=%s", exc)
-        return None
-    return tab
+    from botasaurus_driver.core.connection import Connection
+    from botasaurus_driver.core.tab import Tab
+
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            tab = driver._tab  # pyright: ignore[reportPrivateUsage]
+            if not isinstance(tab, Connection) or isinstance(tab, Tab):
+                return tab
+            for target in driver._browser.targets:  # pyright: ignore[reportPrivateUsage]
+                if isinstance(target, Tab) and target.target.type_ == "page":
+                    return target
+        except StopIteration as exc:
+            logger.debug("driver_tab_unavailable error=%s", exc)
+            return None
+        except RuntimeError as exc:
+            if _STOPITERATION_RUNTIME not in str(exc):
+                raise
+            logger.debug("driver_tab_unavailable error=%s", exc)
+            return None
+        if time.monotonic() >= deadline:
+            logger.debug("driver_tab_unavailable error=no Tab among page targets")
+            return None
+        time.sleep(TAB_APPEAR_POLL_SECONDS)
 
 
 def close_driver(driver: DriverProtocol) -> None:

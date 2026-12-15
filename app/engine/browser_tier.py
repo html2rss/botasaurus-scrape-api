@@ -24,6 +24,7 @@ from app.engine.strategies import (
 )
 from app.engine.warm_pool import DriverFingerprint, create_driver_from_fingerprint
 from app.engine.work_lease import WorkLease
+from app.exceptions import BrowserTabUnavailableError
 from app.infra.cookies import driver_cookies
 from app.infra.detector import (
     UNREADABLE_SURFACE,
@@ -388,13 +389,33 @@ def run_browser_tier(
     driver = session.driver
     assert driver is not None
 
-    configure_driver(
-        driver,
-        payload,
-        target_url,
-        collector=collector,
-        timezone=payload.timezone or settings.scrape_default_timezone,
-    )
+    try:
+        configure_driver(
+            driver,
+            payload,
+            target_url,
+            collector=collector,
+            timezone=payload.timezone or settings.scrape_default_timezone,
+        )
+    except BrowserTabUnavailableError as exc:
+        # Service-side: the scrape's headers/trackers/timezone cannot be applied.
+        log_event(
+            logger,
+            logging.ERROR,
+            "browser_tab_unavailable",
+            request_id=request_id,
+            warm=warm_hit,
+            elapsed_ms=elapsed_ms(started_monotonic),
+        )
+        return _tier_exception_error(
+            target_url,
+            request_id=request_id,
+            attempts=0,
+            strategy=None,
+            started_monotonic=started_monotonic,
+            exc=exc,
+            timeout_phase=None,
+        )
     browser_ready_monotonic = time.monotonic()
     lease.mark(
         TimeoutPhase.WORK,

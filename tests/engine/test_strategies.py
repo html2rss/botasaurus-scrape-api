@@ -6,8 +6,15 @@ from unittest.mock import MagicMock
 
 from app.engine.driver_protocol import DriverProtocol
 from app.engine.strategies import apply_scrolling, configure_driver, resolve_strategies
+from app.exceptions import BrowserTabUnavailableError
 from app.schemas.enums import NavigationMode
 from tests.support.factories import scrape_request
+
+
+class _EmptyTabDriver:
+    @property
+    def _tab(self) -> object:
+        raise StopIteration
 
 
 class StrategyTests(unittest.TestCase):
@@ -39,7 +46,6 @@ class StrategyTests(unittest.TestCase):
         self,
     ) -> None:
         mock_driver = MagicMock()
-        mock_driver._tab = None
         mock_driver.add_cookies.side_effect = [RuntimeError("bad cookie"), None]
         payload = scrape_request(cookies={"bad": "x", "ok": "y"})
         configure_driver(
@@ -67,19 +73,28 @@ class StrategyTests(unittest.TestCase):
             },
         )
 
-    def test_configure_driver_empty_tab_stopiteration(self) -> None:
-        class EmptyTabDriver:
-            @property
-            def _tab(self) -> object:
-                raise StopIteration
+    def test_configure_driver_without_tab_fails_closed_for_headers(self) -> None:
+        driver = _EmptyTabDriver()
+        with self.assertRaises(BrowserTabUnavailableError):
+            configure_driver(
+                cast(DriverProtocol, driver),
+                scrape_request(headers={"X-Test": "1"}),
+                "https://example.com/",
+            )
 
-        payload = scrape_request(
-            block_trackers=True,
-            headers={"X-Test": "1"},
-        )
+    def test_configure_driver_without_tab_fails_closed_for_trackers(self) -> None:
+        driver = _EmptyTabDriver()
+        with self.assertRaises(BrowserTabUnavailableError):
+            configure_driver(
+                cast(DriverProtocol, driver),
+                scrape_request(block_trackers=True),
+                "https://example.com/",
+            )
+
+    def test_configure_driver_without_tab_and_nothing_requested_proceeds(self) -> None:
         configure_driver(
-            cast(DriverProtocol, EmptyTabDriver()),
-            payload,
+            cast(DriverProtocol, _EmptyTabDriver()),
+            scrape_request(block_trackers=False),
             "https://example.com/",
         )
 
