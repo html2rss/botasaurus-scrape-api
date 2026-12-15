@@ -49,6 +49,16 @@ class ScrapeRequest(BaseModel):
         ),
         examples=["https://example.com"],
     )
+    caller: str | None = Field(
+        default=None,
+        description=(
+            "Optional short label naming the calling surface (for example "
+            "`web.create` or `web.refresh`). Logged on `scrape_finished` "
+            "(lowercased, reduced to `[a-z0-9_.:/-]`, 64 chars max) for latency "
+            "analysis; never affects behavior or validation."
+        ),
+        examples=["web.create"],
+    )
     execution_mode: ExecutionMode = Field(
         default=ExecutionMode.AUTO,
         description=(
@@ -168,6 +178,7 @@ class ScrapeRequest(BaseModel):
                 {"url": "https://example.com"},
                 {
                     "url": "https://example.com",
+                    "caller": "web.create",
                     "execution_mode": "auto",
                     "navigation_mode": "auto",
                     "max_retries": 2,

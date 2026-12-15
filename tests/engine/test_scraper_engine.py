@@ -44,24 +44,24 @@ class ScraperEngineUnitTests(unittest.TestCase):
             max_retries=0,
         )
 
-        monotonic_values = [
-            1000.0,  # execute started (orchestrator)
-            1000.0,  # pre-boot remaining_total check
-            1000.0,  # boot_started
-            1020.0,  # boot_ms end
-            1020.0,  # browser ready after boot
-            1020.0,  # remaining total (step budget)
-            1020.0,  # remaining work (step budget)
-            1020.0,  # render_ms
-        ]
+        # Clock reads are not counted: 1000.0 until the driver boots, 1020.0 after.
+        booted = {"value": False}
+
+        class _BootClockDriver(_NavigateCaptureDriver):
+            def __init__(self, *args: object, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                booted["value"] = True
+
+        def clock() -> float:
+            return 1020.0 if booted["value"] else 1000.0
 
         with tempfile.TemporaryDirectory() as tmp:
             engine = ScraperEngine(settings=get_settings(), runtime_root=Path(tmp))
             with (
-                patch("botasaurus.browser.Driver", _NavigateCaptureDriver),
+                patch("botasaurus.browser.Driver", _BootClockDriver),
                 patch(
                     "app.engine.browser_tier.time.monotonic",
-                    side_effect=monotonic_values,
+                    side_effect=clock,
                 ),
             ):
                 result = engine.execute(payload)

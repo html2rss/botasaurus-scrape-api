@@ -92,12 +92,16 @@ class BrowserTierBypassTests(unittest.TestCase):
         from unittest.mock import MagicMock
 
         from app.engine.browser_tier import settle_page_state
+        from app.engine.work_lease import WorkLease
         from app.infra.xhr_collector import XhrCollector
 
         driver = MagicMock()
         driver.page_html = "<title>Just a moment...</title>cf-challenge"
         settle_page_state(
-            driver, "https://example.com", XhrCollector("https://example.com")
+            driver,
+            "https://example.com",
+            XhrCollector("https://example.com"),
+            WorkLease.tracking_only(),
         )
         driver.detect_and_bypass_cloudflare.assert_called_once_with()
 
