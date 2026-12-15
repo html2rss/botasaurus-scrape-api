@@ -76,6 +76,9 @@ def _ok(**overrides: Any) -> dict[str, Any]:
     return {**body, **overrides}
 
 
+CHALLENGE_FIXTURES = Path(__file__).parents[1] / "fixtures" / "challenge"
+
+
 class _Sidecar:
     def __init__(
         self,
@@ -158,18 +161,19 @@ class RemoteEngineTests(unittest.TestCase):
                 _settings(**env)
         _settings(CAMOUFOX_URL="https://camoufox:8443")
 
-    def test_bypass_degrades_to_google_get_with_a_log(self) -> None:
+    def test_strategies_keep_bypass_for_the_sidecar(self) -> None:
         engine = RemoteEngine()
-        with self.assertLogs(get_logger(), level="WARNING") as logs:
-            auto = engine.strategies(NavigationMode.AUTO, 2)
-            explicit = engine.strategies(NavigationMode.GOOGLE_GET_BYPASS, 1)
-        self.assertEqual(auto, [NavigationMode.GOOGLE_GET, NavigationMode.GET])
-        self.assertEqual(explicit, [NavigationMode.GOOGLE_GET] * 2)
-        self.assertEqual(len(logs.records), 2)
-        self.assertIn("scrape_strategy_degraded", logs.output[0])
-        self.assertIn("engine=camoufox", logs.output[0])
         self.assertEqual(
-            engine.strategies(NavigationMode.GET, 1), [NavigationMode.GET] * 2
+            engine.strategies(NavigationMode.AUTO, 2),
+            [
+                NavigationMode.GOOGLE_GET,
+                NavigationMode.GOOGLE_GET_BYPASS,
+                NavigationMode.GET,
+            ],
+        )
+        self.assertEqual(
+            engine.strategies(NavigationMode.GOOGLE_GET_BYPASS, 1),
+            [NavigationMode.GOOGLE_GET_BYPASS] * 2,
         )
 
     def test_success_maps_the_render_response(self) -> None:
@@ -200,11 +204,11 @@ class RemoteEngineTests(unittest.TestCase):
         self.assertEqual(sent["context"]["cookies"][0]["name"], "c")
         self.assertTrue(sent["context"]["proxy_url"].startswith("http://"))
 
-    def test_explicit_bypass_still_scrapes_as_google_get(self) -> None:
+    def test_explicit_bypass_is_sent_to_the_sidecar(self) -> None:
         sidecar = _Sidecar()
         result, _ = self._scrape(sidecar, navigation_mode="google_get_bypass")
         self.assertIsInstance(result, ScrapeSuccess)
-        self.assertEqual(sidecar.requests[0]["strategy"], "google_get")
+        self.assertEqual(sidecar.requests[0]["strategy"], "google_get_bypass")
 
     def test_remote_bind_host_uses_a_credentialed_proxy_url(self) -> None:
         settings = _settings(EGRESS_BIND_HOST="0.0.0.0", EGRESS_ADVERTISE_HOST="api")
@@ -319,19 +323,42 @@ class RemoteEngineTests(unittest.TestCase):
         self.assertNotIn(token, "\n".join(logs.output))
         self.assertIn("[redacted]", result.error)
 
-    def test_challenge_page_fails_closed_without_escalating_to_bypass(self) -> None:
-        sidecar = _Sidecar(
-            body=_ok(
-                html="<html><body>Just a moment...</body></html>",
-                document={"status": 403, "headers": {}},
+    def test_cloudflare_challenge_escalates_to_bypass_and_records_bypass_ms(
+        self,
+    ) -> None:
+        challenge = (CHALLENGE_FIXTURES / "cloudflare_interstitial.html").read_text()
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            if json.loads(request.content)["strategy"] == "google_get_bypass":
+                return httpx.Response(
+                    200,
+                    json=_ok(phase_ms={"navigate": 90, "bypass": 2400, "harvest": 10}),
+                )
+            return httpx.Response(
+                200, json=_ok(html=challenge, document={"status": 403, "headers": {}})
             )
+
+        sidecar = _Sidecar(respond=respond)
+        result, lease = self._scrape(sidecar, navigation_mode="auto", max_retries=2)
+        self.assertIsInstance(result, ScrapeSuccess)
+        self.assertEqual(
+            [r["strategy"] for r in sidecar.requests],
+            ["google_get", "google_get_bypass"],
+        )
+        self.assertEqual(lease.snapshot().phase_ms[WallPhase.BYPASS], 2400)
+
+    def test_unsolved_bypass_still_ends_as_challenge_block(self) -> None:
+        challenge = (CHALLENGE_FIXTURES / "cloudflare_interstitial.html").read_text()
+        sidecar = _Sidecar(
+            body=_ok(html=challenge, document={"status": 403, "headers": {}})
         )
         result, _ = self._scrape(sidecar, navigation_mode="auto", max_retries=2)
         assert isinstance(result, ScrapeError)
         self.assertEqual(result.error_category, ErrorCategory.CHALLENGE_BLOCK)
-        # Cloudflare would escalate to bypass locally; the sidecar has none, so
-        # the next strategy is a plain get and the loop stops at the verdict.
-        self.assertEqual([r["strategy"] for r in sidecar.requests], ["google_get"])
+        self.assertEqual(
+            [r["strategy"] for r in sidecar.requests],
+            ["google_get", "google_get_bypass"],
+        )
 
 
 class ExecutorLifecycleTests(unittest.TestCase):

@@ -2,7 +2,8 @@
 
 Logs every request line to stdout. Plain-http absolute-URI requests get a tiny page;
 requests aimed at loopback or at the sidecar control port are logged and refused
-(403), never forwarded. CONNECT is refused.
+(403), never forwarded. CONNECT is refused, except to the hosts in TUNNEL_ALLOW
+(opt-in, for the Turnstile smoke), which are tunnelled and logged.
 """
 
 import asyncio
@@ -12,6 +13,7 @@ from urllib.parse import urlsplit
 
 PORT = int(os.environ.get("PORT", "8001"))
 CONTROL = os.environ.get("CONTROL_HOSTPORT", "")  # "<sidecar-ip>:8080"
+TUNNEL_ALLOW = {h for h in os.environ.get("TUNNEL_ALLOW", "").split(",") if h}
 EXPECTED_AUTH = (
     "Basic " + base64.b64encode(os.environ["PROXY_CREDENTIAL"].encode()).decode()
 )  # "user:secret"
@@ -23,6 +25,17 @@ const before = document.cookie + "|" + localStorage.getItem("iso");
 document.cookie = "iso=value-from-render; path=/";
 localStorage.setItem("iso", "value-from-render");
 document.body.textContent = "seen:" + before;
+</script></body></html>"""
+
+# The sitekey rides in the query string; the widget callback publishes a token prefix.
+TURNSTILE_PAGE = b"""<html><body><h1>turnstile-fixture</h1>
+<div id=w></div>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async></script>
+<script>
+window.onload = () => turnstile.render("#w", {
+  sitekey: new URLSearchParams(location.search).get("sitekey"),
+  callback: t => { document.body.dataset.solved = t.slice(0, 8); },
+});
 </script></body></html>"""
 
 PAGE = b"""<html><body><h1 id=t>proxied-by-smoke</h1><script>
@@ -50,6 +63,27 @@ def header(head: bytes, name: str) -> str:
     return ""
 
 
+async def pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
+    try:
+        while chunk := await src.read(65536):
+            dst.write(chunk)
+            await dst.drain()
+    except OSError:
+        pass
+    finally:
+        dst.close()
+
+
+async def tunnel(
+    target: str, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+) -> None:
+    host, port = target.rsplit(":", 1)
+    upstream, remote = await asyncio.open_connection(host, int(port))
+    writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+    await writer.drain()
+    await asyncio.gather(pipe(reader, remote), pipe(upstream, writer))
+
+
 async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     try:
         head = await reader.readuntil(b"\r\n\r\n")
@@ -61,6 +95,9 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
                 b"HTTP/1.1 407 Proxy Authentication Required\r\n"
                 b'Proxy-Authenticate: Basic realm="smoke"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
             )
+        elif method == "CONNECT" and target.rsplit(":", 1)[0] in TUNNEL_ALLOW:
+            await tunnel(target, reader, writer)
+            return
         elif method == "CONNECT":
             writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
         elif refused(target):
@@ -68,9 +105,11 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
                 b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             )
         else:
-            page = {"iso.test": ISOLATION_PAGE, "ua.test": UA_PAGE}.get(
-                urlsplit(target).hostname or "", PAGE
-            )
+            page = {
+                "iso.test": ISOLATION_PAGE,
+                "ua.test": UA_PAGE,
+                "turnstile.test": TURNSTILE_PAGE,
+            }.get(urlsplit(target).hostname or "", PAGE)
             writer.write(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s"
                 % (len(page), page)

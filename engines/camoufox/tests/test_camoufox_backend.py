@@ -1,12 +1,21 @@
 import asyncio
 import unittest
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
-from sidecar.camoufox_backend import _install_routes, context_kwargs, launch_kwargs  # pyright: ignore
+from sidecar.camoufox_backend import (  # pyright: ignore
+    _HARVEST_RESERVE_S,
+    CamoufoxBackend,
+    _install_routes,
+    _run_bypass,
+    _Tracker,
+    context_kwargs,
+    launch_kwargs,
+)
 from sidecar.routing import origin_matches, referer_for, should_block
 from sidecar.settings import Settings
 
-from render_contract import RenderRequest
+from render_contract import PhaseMs, RenderRequest, RenderSignals
 
 
 def request(**context: Any) -> RenderRequest:
@@ -21,6 +30,8 @@ class LaunchKwargsTest(unittest.TestCase):
         self.assertEqual(k["os"], "windows")
         self.assertEqual(k["headless"], "virtual")
         self.assertIs(k["block_webrtc"], True)
+        self.assertIs(k["humanize"], True)
+        self.assertIs(k["disable_coop"], True)
         self.assertEqual(
             k["firefox_user_prefs"], {"network.proxy.allow_hijacking_localhost": True}
         )
@@ -160,3 +171,74 @@ class RouteInstallTest(unittest.TestCase):
         ctx = FakeContext()
         asyncio.run(_install_routes(ctx, request()))
         self.assertEqual(ctx.routes, [])
+
+
+class BypassStepTest(unittest.IsolatedAsyncioTestCase):
+    async def test_wait_is_the_remaining_budget_minus_the_harvest_reserve(self) -> None:
+        with patch(
+            "sidecar.camoufox_backend.turnstile.solve", new=AsyncMock()
+        ) as solve:
+            await _run_bypass("page", "ctx", 30.0, 10.0)
+            solve.assert_awaited_once_with("page", "ctx", 10.0 - _HARVEST_RESERVE_S)
+            solve.reset_mock()
+            await _run_bypass("page", "ctx", 4.0, 10.0)
+            self.assertEqual(solve.await_args.args[2], 4.0)  # pyright: ignore
+
+    async def test_no_wait_left_skips_solve(self) -> None:
+        with patch(
+            "sidecar.camoufox_backend.turnstile.solve", new=AsyncMock()
+        ) as solve:
+            await _run_bypass("page", "ctx", 30.0, _HARVEST_RESERVE_S)
+            solve.assert_not_awaited()
+
+    async def test_solve_failure_and_hang_never_raise(self) -> None:
+        async def hang(*_: Any) -> bool:
+            await asyncio.sleep(10)
+            return True
+
+        with patch(
+            "sidecar.camoufox_backend.turnstile.solve",
+            new=AsyncMock(side_effect=RuntimeError("x")),
+        ):
+            await _run_bypass("page", "ctx", 30.0, 10.0)
+        with patch("sidecar.camoufox_backend.turnstile.solve", new=hang):
+            await _run_bypass("page", "ctx", 0.05 + _HARVEST_RESERVE_S, 10.0)
+
+    async def test_render_still_harvests_when_solve_fails(self) -> None:
+        class Page:
+            url = "https://a.test/"
+
+            def on(self, *_: Any) -> None: ...
+            async def goto(self, *_: Any, **__: Any) -> None:
+                return None
+
+            async def content(self) -> str:
+                return "<p>challenge</p>"
+
+        class Context:
+            async def new_page(self) -> Page:
+                return Page()
+
+            async def cookies(self) -> list[Any]:
+                return []
+
+        backend = CamoufoxBackend.__new__(CamoufoxBackend)
+        backend._settings = Settings()  # pyright: ignore
+        req = RenderRequest.model_validate(
+            {
+                "url": "https://a.test/",
+                "strategy": "google_get_bypass",
+                "context": {"proxy_url": "http://p:1"},
+            }
+        )
+        phase, signals = (
+            PhaseMs(),
+            RenderSignals(bypass_supported=True, bypass_attempted=True),
+        )
+        with patch(
+            "sidecar.camoufox_backend.turnstile.solve",
+            new=AsyncMock(side_effect=RuntimeError("boom")),
+        ):
+            out = await backend._render_in(Context(), req, phase, signals, _Tracker())  # pyright: ignore
+        self.assertEqual(out.html, "<p>challenge</p>")
+        self.assertIsNone(out.error)
