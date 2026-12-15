@@ -31,6 +31,12 @@ assert status == 200 and body["error"] is None, (status, body.get("error"))
 assert "proxied-by-smoke" in body["html"], body["html"][:200]
 print("render via proxy ok", body["phase_ms"])
 
+# The identity is pinned to Windows, and the pruned image still renders.
+status, body = post({"url": "http://ua.test/", "context": {"proxy_url": proxy}})
+assert status == 200 and body["error"] is None, (status, body.get("error"))
+assert "ua:" in body["html"] and "Windows" in body["html"], body["html"]
+print("identity is Windows:", body["html"][-90:])
+
 # Cross-render isolation: render 2 must not see render 1's cookie or localStorage.
 for n in (1, 2):
     status, body = post({"url": "http://iso.test/", "context": {"proxy_url": proxy}})

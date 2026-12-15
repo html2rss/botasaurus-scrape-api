@@ -34,7 +34,10 @@ RUN pip install --no-cache-dir --require-hashes -r /app/requirements.txt
 # checks on download; assert it equals the pin for this architecture.
 #   x86_64 712e6b1c7485e040ac12b37444730c59623b79276260b99bb7c77295ac6d170b
 #   arm64  c3e1fb4aa9106180140fdda723c061e6f193aee0ad8a07e5f27000ede421955a
+COPY engines/camoufox/bake_browser.py /opt/bake_browser.py
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+# One layer: fetch, bake the Windows fontconfig, delete the font groups the Windows
+# identity does not read (bake_browser.py), so the deleted files never land in a layer.
 RUN camoucat fetch \
     && case "$(uname -m)" in \
          x86_64) sha8=712e6b1c ;; \
@@ -44,11 +47,8 @@ RUN camoucat fetch \
     && dirs="$(find /opt/cache/camoucat/browsers/official -mindepth 1 -maxdepth 1 -type d)" \
     && test "$(wc -l <<<"$dirs")" = 1 \
     && [[ "$dirs" == *"-${sha8}" ]] \
-    && chmod -R a+rX /opt/cache
-
-# Camoucat writes one fontconfig file per identity OS into the cache at launch; bake all
-# three so the read-only runtime never needs to write there.
-RUN python -W ignore -c "from camoucat import launch_options; [launch_options(os=o, headless=True) for o in ('windows', 'macos', 'linux')]" \
+    && python /opt/bake_browser.py \
+    && rm /opt/bake_browser.py \
     && chmod -R a+rX /opt/cache
 
 COPY render_contract /app/render_contract

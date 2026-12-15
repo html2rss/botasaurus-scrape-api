@@ -45,6 +45,7 @@ _LAUNCH_TIMEOUT_S = 60.0
 def launch_kwargs(settings: Settings) -> dict[str, Any]:
     """Camoufox launch options. No user_agent: Camoufox's own fingerprint stays coherent."""
     return {
+        "os": "windows",  # pinned identity; the image ships only the Windows fonts
         "headless": "virtual",  # Xvfb, so WebGL exists
         "block_webrtc": True,
         "proxy": {"server": settings.deny_proxy_url},

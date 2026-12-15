@@ -18,6 +18,7 @@ def request(**context: Any) -> RenderRequest:
 class LaunchKwargsTest(unittest.TestCase):
     def test_launch_hardening(self) -> None:
         k = launch_kwargs(Settings())
+        self.assertEqual(k["os"], "windows")
         self.assertEqual(k["headless"], "virtual")
         self.assertIs(k["block_webrtc"], True)
         self.assertEqual(

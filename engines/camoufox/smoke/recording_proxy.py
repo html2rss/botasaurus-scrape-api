@@ -16,6 +16,8 @@ EXPECTED_AUTH = (
     "Basic " + base64.b64encode(os.environ["PROXY_CREDENTIAL"].encode()).decode()
 )  # "user:secret"
 
+UA_PAGE = b"""<html><body><script>document.body.textContent = "ua:" + navigator.userAgent;</script></body></html>"""
+
 ISOLATION_PAGE = b"""<html><body><script>
 const before = document.cookie + "|" + localStorage.getItem("iso");
 document.cookie = "iso=value-from-render; path=/";
@@ -66,7 +68,9 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
                 b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             )
         else:
-            page = ISOLATION_PAGE if urlsplit(target).hostname == "iso.test" else PAGE
+            page = {"iso.test": ISOLATION_PAGE, "ua.test": UA_PAGE}.get(
+                urlsplit(target).hostname or "", PAGE
+            )
             writer.write(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s"
                 % (len(page), page)
