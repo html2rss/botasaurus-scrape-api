@@ -2,6 +2,7 @@ import json
 import tempfile
 import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -76,7 +77,13 @@ def _ok(**overrides: Any) -> dict[str, Any]:
 
 
 class _Sidecar:
-    def __init__(self, status: int = 200, body: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        status: int = 200,
+        body: dict[str, Any] | None = None,
+        respond: Callable[[httpx.Request], httpx.Response] | None = None,
+    ) -> None:
+        self.respond = respond
         self.status = status
         self.body = body if body is not None else _ok()
         self.requests: list[dict[str, Any]] = []
@@ -84,6 +91,8 @@ class _Sidecar:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/v1/render"
         self.requests.append(json.loads(request.content))
+        if self.respond is not None:
+            return self.respond(request)
         return httpx.Response(self.status, json=self.body)
 
 
@@ -267,10 +276,7 @@ class RemoteEngineTests(unittest.TestCase):
                 listener._blocked["internal.test"] = reason  # pyright: ignore[reportPrivateUsage]
             return httpx.Response(200, json=body)
 
-        sidecar = _Sidecar()
-        sidecar.__class__ = type(
-            "_Hop", (_Sidecar,), {"__call__": lambda _s, r: handler(r)}
-        )
+        sidecar = _Sidecar(respond=handler)
         result, _ = self._scrape(sidecar, spy=spy, max_retries=0)
         assert isinstance(result, ScrapeError)
         self.assertEqual(result.error_category, ErrorCategory.VALIDATION)
@@ -440,10 +446,7 @@ class ExecutorLifecycleTests(unittest.TestCase):
             time.sleep(0.4)
             return httpx.Response(200, json=_ok())
 
-        sidecar = _Sidecar()
-        sidecar.__class__ = type(
-            "_Slow", (_Sidecar,), {"__call__": lambda _s, r: slow(r)}
-        )
+        sidecar = _Sidecar(respond=slow)
         executor, _, _ = self._executor(sidecar)
         with patch("app.engine.remote_executor._HTTP_SLACK_SECONDS", -0.9):
             result = self._run(executor, 1)
