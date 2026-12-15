@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://html2rss.github.io/brand/wordmark-on-dark.svg">
+  <img alt="html2rss" src="https://html2rss.github.io/brand/wordmark-on-light.svg" height="48">
+</picture>
+
 # Botasaurus Scrape API
 
 Docker-only FastAPI service that uses [Botasaurus](https://github.com/omkarcloud/botasaurus) to fetch rendered HTML and best-effort response metadata for html2rss.
