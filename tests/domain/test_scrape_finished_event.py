@@ -287,9 +287,9 @@ class ScrapeFinishedArmFieldsTests(unittest.TestCase):
             ),
         )
         snapshot = LeaseSnapshot(
-            engine=EngineName.CAMOUFOX,
+            engine=EngineName.CAMOUCAT,
             arms=(
-                ArmRecord(EngineName.CAMOUFOX, "challenge_block", 1200),
+                ArmRecord(EngineName.CAMOUCAT, "challenge_block", 1200),
                 ArmRecord(EngineName.BOTASAURUS, "ok", 3400),
             ),
         )
@@ -306,7 +306,7 @@ class ScrapeFinishedArmFieldsTests(unittest.TestCase):
         finally:
             logger.removeHandler(handler)
         event = json.loads(stream.getvalue().strip().splitlines()[-1])
-        self.assertEqual(event["engine"], "camoufox")
+        self.assertEqual(event["engine"], "camoucat")
         self.assertEqual(event["engine_outcome"], "challenge_block")
         self.assertEqual(event["engine_ms"], 1200)
         self.assertEqual(event["fallback_engine"], "botasaurus")

@@ -21,7 +21,7 @@ from app.engine.engines import (
     resolve_engines,
 )
 from app.engine.executor import AttemptResult
-from app.engine.remote_executor import CamoufoxAttemptExecutor
+from app.engine.remote_executor import CamoucatAttemptExecutor
 from app.engine.session import ScrapeSession
 from app.engine.work_lease import WorkLease
 from app.logging_config import get_logger
@@ -37,14 +37,14 @@ from app.security import egress_proxy
 from render_contract.v1 import MAX_STEP_BUDGET_S
 from tests.support.factories import scrape_request
 
-SIDECAR = "http://camoufox:8080"
+SIDECAR = "http://camoucat:8080"
 HTML = "<html><body><h1>Hello</h1><p>Plenty of readable text here.</p></body></html>"
 
 
 def _settings(**env: str) -> Settings:
     values = {
-        "SCRAPE_ENGINE": "camoufox",
-        "CAMOUFOX_URL": SIDECAR,
+        "SCRAPE_ENGINE": "camoucat",
+        "CAMOUCAT_URL": SIDECAR,
         "EGRESS_BIND_HOST": "0.0.0.0",
         "EGRESS_ADVERTISE_HOST": "api",
         **env,
@@ -125,10 +125,10 @@ class RemoteEngineTests(unittest.TestCase):
         payload = scrape_request(execution_mode="browser", **request)
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch.dict(_ENGINES, {EngineName.CAMOUFOX: engine}),
+            patch.dict(_ENGINES, {EngineName.CAMOUCAT: engine}),
             patch(
                 "app.engine.browser_tier.resolve_engines",
-                return_value=[EngineName.CAMOUFOX],
+                return_value=[EngineName.CAMOUCAT],
             ),
             patch("app.engine.remote_executor.EgressListener", spy),
         ):
@@ -141,29 +141,29 @@ class RemoteEngineTests(unittest.TestCase):
         self.assertTrue(all(listener._closed for listener in spy.listeners))  # pyright: ignore[reportPrivateUsage]
         return result, lease
 
-    def test_camoufox_without_url_is_a_startup_error(self) -> None:
+    def test_camoucat_without_url_is_a_startup_error(self) -> None:
         with (
-            patch.dict("os.environ", {"SCRAPE_ENGINE": "camoufox"}, clear=True),
+            patch.dict("os.environ", {"SCRAPE_ENGINE": "camoucat"}, clear=True),
             self.assertRaises(ValueError),
         ):
             Settings(_env_file=None)  # pyright: ignore[reportCallIssue]
         settings = _settings()
-        self.assertEqual(resolve_engines(settings, "r1")[0], EngineName.CAMOUFOX)
-        self.assertIsInstance(get_engine(EngineName.CAMOUFOX), RemoteEngine)
+        self.assertEqual(resolve_engines(settings, "r1")[0], EngineName.CAMOUCAT)
+        self.assertIsInstance(get_engine(EngineName.CAMOUCAT), RemoteEngine)
         self.assertIsInstance(get_local_engine(EngineName.BOTASAURUS), BotasaurusEngine)
         with self.assertRaises(ValueError):
-            get_local_engine(EngineName.CAMOUFOX)
+            get_local_engine(EngineName.CAMOUCAT)
 
-    def test_camoufox_config_rejects_unsafe_values_at_startup(self) -> None:
+    def test_camoucat_config_rejects_unsafe_values_at_startup(self) -> None:
         for env in (
             {"EGRESS_BIND_HOST": "127.0.0.1"},
             {"EGRESS_BIND_HOST": "localhost"},
-            {"CAMOUFOX_URL": "ftp://camoufox:8080"},
-            {"CAMOUFOX_URL": "camoufox:8080"},
+            {"CAMOUCAT_URL": "ftp://camoucat:8080"},
+            {"CAMOUCAT_URL": "camoucat:8080"},
         ):
             with self.subTest(env=env), self.assertRaises(ValueError):
                 _settings(**env)
-        _settings(CAMOUFOX_URL="https://camoufox:8443")
+        _settings(CAMOUCAT_URL="https://camoucat:8443")
 
     def test_strategies_keep_bypass_for_the_sidecar(self) -> None:
         engine = RemoteEngine()
@@ -197,7 +197,7 @@ class RemoteEngineTests(unittest.TestCase):
             [x.url for x in result.xhr_responses], ["https://example.com/api"]
         )
         snapshot = lease.snapshot()
-        self.assertEqual(snapshot.engine, EngineName.CAMOUFOX)
+        self.assertEqual(snapshot.engine, EngineName.CAMOUCAT)
         self.assertEqual(snapshot.phase_ms[WallPhase.NAVIGATE], 120)
         self.assertEqual(snapshot.phase_ms[WallPhase.WAIT], 30)
         self.assertEqual(snapshot.phase_ms[WallPhase.HARVEST], 15)
@@ -368,12 +368,12 @@ class RemoteEngineTests(unittest.TestCase):
 class ExecutorLifecycleTests(unittest.TestCase):
     def _executor(
         self, sidecar: _Sidecar, spy: _ListenerSpy | None = None
-    ) -> tuple[CamoufoxAttemptExecutor, WorkLease, _ListenerSpy]:
+    ) -> tuple[CamoucatAttemptExecutor, WorkLease, _ListenerSpy]:
         settings = _settings()
         lease = WorkLease.tracking_only(settings=settings)
         spy = spy or _ListenerSpy()
         with patch("app.engine.remote_executor.EgressListener", spy):
-            executor = CamoufoxAttemptExecutor(
+            executor = CamoucatAttemptExecutor(
                 scrape_request(execution_mode="browser"),
                 lease,
                 settings,
@@ -384,7 +384,7 @@ class ExecutorLifecycleTests(unittest.TestCase):
         return executor, lease, spy
 
     @staticmethod
-    def _run(executor: CamoufoxAttemptExecutor, budget: int) -> AttemptResult:
+    def _run(executor: CamoucatAttemptExecutor, budget: int) -> AttemptResult:
         return executor.run(
             NavigationMode.GET,
             budget,
@@ -412,7 +412,7 @@ class ExecutorLifecycleTests(unittest.TestCase):
             ),
             self.assertRaises(RuntimeError),
         ):
-            CamoufoxAttemptExecutor(
+            CamoucatAttemptExecutor(
                 scrape_request(execution_mode="browser"),
                 lease,
                 settings,
@@ -433,7 +433,7 @@ class ExecutorLifecycleTests(unittest.TestCase):
             patch("app.engine.remote_executor.EgressListener", fail),
             self.assertRaises(OSError),
         ):
-            CamoufoxAttemptExecutor(
+            CamoucatAttemptExecutor(
                 scrape_request(execution_mode="browser"),
                 lease,
                 settings,
@@ -454,13 +454,13 @@ class ExecutorLifecycleTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
             patch.dict(
                 _ENGINES,
-                {EngineName.CAMOUFOX: RemoteEngine(httpx.MockTransport(_Sidecar()))},
+                {EngineName.CAMOUCAT: RemoteEngine(httpx.MockTransport(_Sidecar()))},
             ),
             patch("app.engine.remote_executor.EgressListener", spy),
             patch.object(WorkLease, "mark", mark),
             patch(
                 "app.engine.browser_tier.resolve_engines",
-                return_value=[EngineName.CAMOUFOX],
+                return_value=[EngineName.CAMOUCAT],
             ),
             self.assertRaises(RuntimeError),
         ):

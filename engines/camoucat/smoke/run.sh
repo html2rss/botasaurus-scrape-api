@@ -4,12 +4,12 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../../.."
-IMAGE="${IMAGE:-camoufox-sidecar:dev}"
+IMAGE="${IMAGE:-camoucat-sidecar:dev}"
 SUFFIX="$$"
-NET="camoufox-smoke-$SUFFIX"
-PROXY="camoufox-smoke-proxy-$SUFFIX"
-SIDECAR="camoufox-smoke-sidecar-$SUFFIX"
-SMOKE_DIR="$(pwd)/engines/camoufox/smoke"
+NET="camoucat-smoke-$SUFFIX"
+PROXY="camoucat-smoke-proxy-$SUFFIX"
+SIDECAR="camoucat-smoke-sidecar-$SUFFIX"
+SMOKE_DIR="$(pwd)/engines/camoucat/smoke"
 PROXY_IMAGE="python:3.14-slim-bookworm@sha256:b295aff0442bf828c71e01c8e6f4eab2076635fd84acc31099132efda6baffb7"
 SECRET="$(python3 -c 'import secrets; print(secrets.token_hex(12))')"
 PROXY_USER="smoke-user"
@@ -21,7 +21,7 @@ cleanup() {
 trap cleanup EXIT
 
 if [ "${SMOKE_SKIP_BUILD:-0}" != "1" ]; then
-  docker build -f engines/camoufox/Dockerfile -t "$IMAGE" .
+  docker build -f engines/camoucat/Dockerfile -t "$IMAGE" .
 fi
 
 docker network create --internal "$NET" >/dev/null

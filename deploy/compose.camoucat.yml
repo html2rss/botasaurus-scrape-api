@@ -1,7 +1,7 @@
-# API plus Camoufox sidecar. The sidecar sits on an internal network with no
+# API plus Camoucat sidecar. The sidecar sits on an internal network with no
 # route out and no published port: its only way to the web is the per-request
 # egress-guarded proxy the API opens on EGRESS_BIND_HOST.
-#   docker compose -f deploy/compose.camoufox.yml up --build
+#   docker compose -f deploy/compose.camoucat.yml up --build
 # The egress listener is open to whoever can reach its port (a per-request
 # credential is the only gate), so it must be reachable only on the internal
 # network: EGRESS_BIND_HOST is the api's fixed internal address, never 0.0.0.0.
@@ -11,8 +11,8 @@ services:
     init: true
     ports: ["4010:4010"]
     environment:
-      SCRAPE_ENGINE: camoufox
-      CAMOUFOX_URL: http://camoufox:8080
+      SCRAPE_ENGINE: camoucat
+      CAMOUCAT_URL: http://camoucat:8080
       EGRESS_BIND_HOST: 172.29.0.10
       EGRESS_ADVERTISE_HOST: api
     read_only: true
@@ -26,12 +26,12 @@ services:
         ipv4_address: 172.29.0.10
       public: {}
     depends_on:
-      camoufox: { condition: service_healthy }
+      camoucat: { condition: service_healthy }
 
-  camoufox:
+  camoucat:
     build:
       context: ..
-      dockerfile: engines/camoufox/Dockerfile
+      dockerfile: engines/camoucat/Dockerfile
     init: true # tini reaps the browser processes
     read_only: true
     cap_drop: [ALL]

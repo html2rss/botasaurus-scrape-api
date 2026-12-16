@@ -1,11 +1,11 @@
-"""CamoufoxBackend lifecycle against a fake browser: budget, slots, drain, close failures."""
+"""CamoucatBackend lifecycle against a fake browser: budget, slots, drain, close failures."""
 
 import asyncio
 import logging
 import unittest
 from typing import Any
 
-from sidecar.camoufox_backend import CamoufoxBackend
+from sidecar.camoucat_backend import CamoucatBackend
 from sidecar.settings import Settings
 
 from render_contract import RenderRequest
@@ -108,7 +108,7 @@ class Harness:
         self.browsers: list[FakeBrowser] = []
         self.shutdowns = 0
         self.settings = Settings(grace_s=0.1, close_timeout_s=0.1, **settings)
-        self.backend = CamoufoxBackend(self.settings, self.launch)
+        self.backend = CamoucatBackend(self.settings, self.launch)
 
     async def launch(self) -> tuple[Any, Any]:
         browser = FakeBrowser()

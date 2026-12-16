@@ -61,15 +61,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             sentry=bool(resolved_settings.sentry.dsn.strip()),
         )
         if (
-            resolved_settings.default_engine is EngineName.CAMOUFOX
-            and resolved_settings.camoufox_canary_percent
+            resolved_settings.default_engine is EngineName.CAMOUCAT
+            and resolved_settings.camoucat_canary_percent
         ):
             log_event(
                 get_logger(),
                 logging.WARNING,
-                "camoufox_canary_ignored",
-                camoufox_canary_percent=resolved_settings.camoufox_canary_percent,
-                reason="SCRAPE_ENGINE=camoufox is already camoufox-first",
+                "camoucat_canary_ignored",
+                camoucat_canary_percent=resolved_settings.camoucat_canary_percent,
+                reason="SCRAPE_ENGINE=camoucat is already camoucat-first",
             )
         stats = RuntimeStatsReporter(
             interval_seconds=float(

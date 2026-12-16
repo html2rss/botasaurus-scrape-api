@@ -1,6 +1,6 @@
 """Build-time step after `camoucat fetch`: bake the Windows fontconfig, prune other fonts.
 
-The sidecar pins the Camoufox identity to Windows, so only the font groups the
+The sidecar pins the Camoucat identity to Windows, so only the font groups the
 Windows identity reads are needed (groups.json `readBy.win`). Camoucat writes its
 fontconfig into the cache at launch, which the read-only runtime cannot do, so it
 is generated here, before the unused groups are deleted.

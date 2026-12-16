@@ -3,9 +3,9 @@ import unittest
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
-from sidecar.camoufox_backend import (  # pyright: ignore
+from sidecar.camoucat_backend import (  # pyright: ignore
     _HARVEST_RESERVE_S,
-    CamoufoxBackend,
+    CamoucatBackend,
     _install_routes,
     _run_bypass,
     _Tracker,
@@ -176,7 +176,7 @@ class RouteInstallTest(unittest.TestCase):
 class BypassStepTest(unittest.IsolatedAsyncioTestCase):
     async def test_wait_is_the_remaining_budget_minus_the_harvest_reserve(self) -> None:
         with patch(
-            "sidecar.camoufox_backend.turnstile.solve", new=AsyncMock()
+            "sidecar.camoucat_backend.turnstile.solve", new=AsyncMock()
         ) as solve:
             await _run_bypass("page", "ctx", 30.0, 10.0)
             solve.assert_awaited_once_with("page", "ctx", 10.0 - _HARVEST_RESERVE_S)
@@ -186,7 +186,7 @@ class BypassStepTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_no_wait_left_skips_solve(self) -> None:
         with patch(
-            "sidecar.camoufox_backend.turnstile.solve", new=AsyncMock()
+            "sidecar.camoucat_backend.turnstile.solve", new=AsyncMock()
         ) as solve:
             await _run_bypass("page", "ctx", 30.0, _HARVEST_RESERVE_S)
             solve.assert_not_awaited()
@@ -197,11 +197,11 @@ class BypassStepTest(unittest.IsolatedAsyncioTestCase):
             return True
 
         with patch(
-            "sidecar.camoufox_backend.turnstile.solve",
+            "sidecar.camoucat_backend.turnstile.solve",
             new=AsyncMock(side_effect=RuntimeError("x")),
         ):
             await _run_bypass("page", "ctx", 30.0, 10.0)
-        with patch("sidecar.camoufox_backend.turnstile.solve", new=hang):
+        with patch("sidecar.camoucat_backend.turnstile.solve", new=hang):
             await _run_bypass("page", "ctx", 0.05 + _HARVEST_RESERVE_S, 10.0)
 
     async def test_render_still_harvests_when_solve_fails(self) -> None:
@@ -222,7 +222,7 @@ class BypassStepTest(unittest.IsolatedAsyncioTestCase):
             async def cookies(self) -> list[Any]:
                 return []
 
-        backend = CamoufoxBackend.__new__(CamoufoxBackend)
+        backend = CamoucatBackend.__new__(CamoucatBackend)
         backend._settings = Settings()  # pyright: ignore
         req = RenderRequest.model_validate(
             {
@@ -236,7 +236,7 @@ class BypassStepTest(unittest.IsolatedAsyncioTestCase):
             RenderSignals(bypass_supported=True, bypass_attempted=True),
         )
         with patch(
-            "sidecar.camoufox_backend.turnstile.solve",
+            "sidecar.camoucat_backend.turnstile.solve",
             new=AsyncMock(side_effect=RuntimeError("boom")),
         ):
             out = await backend._render_in(Context(), req, phase, signals, _Tracker())  # pyright: ignore

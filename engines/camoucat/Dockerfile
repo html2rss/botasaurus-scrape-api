@@ -1,5 +1,5 @@
-# Camoufox render sidecar. Build from the repository root:
-#   docker build -f engines/camoufox/Dockerfile -t camoufox-sidecar .
+# Camoucat render sidecar. Build from the repository root:
+#   docker build -f engines/camoucat/Dockerfile -t camoucat-sidecar .
 FROM python:3.14-slim-bookworm@sha256:b295aff0442bf828c71e01c8e6f4eab2076635fd84acc31099132efda6baffb7
 
 ENV CAMOUCAT_TELEMETRY=0 \
@@ -26,7 +26,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY engines/camoufox/requirements.txt /app/requirements.txt
+COPY engines/camoucat/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir --require-hashes -r /app/requirements.txt
 
 # Browser and fpgen model are baked at build time into a fixed cache. The install
@@ -34,7 +34,7 @@ RUN pip install --no-cache-dir --require-hashes -r /app/requirements.txt
 # checks on download; assert it equals the pin for this architecture.
 #   x86_64 712e6b1c7485e040ac12b37444730c59623b79276260b99bb7c77295ac6d170b
 #   arm64  c3e1fb4aa9106180140fdda723c061e6f193aee0ad8a07e5f27000ede421955a
-COPY engines/camoufox/bake_browser.py /opt/bake_browser.py
+COPY engines/camoucat/bake_browser.py /opt/bake_browser.py
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # One layer: fetch, bake the Windows fontconfig, delete the font groups the Windows
 # identity does not read (bake_browser.py), so the deleted files never land in a layer.
@@ -52,7 +52,7 @@ RUN camoucat fetch \
     && chmod -R a+rX /opt/cache
 
 COPY render_contract /app/render_contract
-COPY engines/camoufox/sidecar /app/sidecar
+COPY engines/camoucat/sidecar /app/sidecar
 
 RUN useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin appuser
 USER 1000:1000
