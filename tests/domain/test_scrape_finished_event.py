@@ -357,7 +357,8 @@ class ScrapeFinishedArmFieldsTests(unittest.TestCase):
         )
         added = set(after) - set(before)
         self.assertEqual(added, {"engine_outcome", "engine_ms"})
+        volatile = ("ts", "duration_ms")
         self.assertEqual(
-            {k: after[k] for k in before if k != "ts"},
-            {k: v for k, v in before.items() if k != "ts"},
+            {k: after[k] for k in before if k not in volatile},
+            {k: v for k, v in before.items() if k not in volatile},
         )
