@@ -10,7 +10,7 @@ permissions:
 
 env:
   IMAGE_NAME: html2rss/botasaurus-scrape-api
-  CAMOUFOX_IMAGE_NAME: html2rss/camoufox-sidecar
+  CAMOUCAT_IMAGE_NAME: html2rss/camoucat-sidecar
 
 jobs:
   docker-publish:
@@ -56,8 +56,8 @@ jobs:
             org.opencontainers.image.title=botasaurus-scrape-api
             org.opencontainers.image.description=Botasaurus scrape API image
 
-  docker-publish-camoufox:
-    name: Build and publish Camoufox sidecar image
+  docker-publish-camoucat:
+    name: Build and publish Camoucat sidecar image
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
@@ -87,14 +87,14 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: engines/camoufox/Dockerfile
+          file: engines/camoucat/Dockerfile
           push: true
           platforms: linux/amd64,linux/arm64
           tags: |
-            ${{ env.CAMOUFOX_IMAGE_NAME }}:latest
-            ${{ env.CAMOUFOX_IMAGE_NAME }}:${{ github.event.workflow_run.head_sha }}
+            ${{ env.CAMOUCAT_IMAGE_NAME }}:latest
+            ${{ env.CAMOUCAT_IMAGE_NAME }}:${{ github.event.workflow_run.head_sha }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.event.workflow_run.head_sha }}
-            org.opencontainers.image.title=camoufox-sidecar
-            org.opencontainers.image.description=Camoufox render sidecar for botasaurus-scrape-api
+            org.opencontainers.image.title=camoucat-sidecar
+            org.opencontainers.image.description=Camoucat render sidecar for botasaurus-scrape-api

@@ -45,12 +45,12 @@ curl -s -X POST http://localhost:4010/scrape \
 
 The request and response fields, status codes and error categories are defined in [`openapi.yaml`](openapi.yaml). A running container also serves `/openapi.json`, `/docs` and `/redoc`.
 
-Images are published to Docker Hub as `html2rss/botasaurus-scrape-api` and, for the Camoufox sidecar, `html2rss/camoufox-sidecar`, each tagged `latest` and the full commit SHA, after CI passes on `main`.
+Images are published to Docker Hub as `html2rss/botasaurus-scrape-api` and, for the Camoucat sidecar, `html2rss/camoucat-sidecar`, each tagged `latest` and the full commit SHA, after CI passes on `main`.
 
 ## Documentation
 
 - [Deployment](https://html2rss.github.io/web-application/deployment/): run the scraper with html2rss-web.
-- Camoufox engine: set `SCRAPE_ENGINE=camoufox` and `CAMOUFOX_URL`; see `deploy/compose.camoufox.yml` for the API plus sidecar layout. Botasaurus stays the fallback when Camoufox fails. To try Camoufox on a share of scrapes first, set `CAMOUFOX_CANARY_PERCENT` (0-100, default `0` = off; needs `CAMOUFOX_URL` and a non-loopback `EGRESS_BIND_HOST`) and follow [`docs/camoufox-canary.md`](docs/camoufox-canary.md).
+- Camoucat engine: set `SCRAPE_ENGINE=camoucat` and `CAMOUCAT_URL`; see `deploy/compose.camoucat.yml` for the API plus sidecar layout. Botasaurus stays the fallback when Camoucat fails. To try Camoucat on a share of scrapes first, set `CAMOUCAT_CANARY_PERCENT` (0-100, default `0` = off; needs `CAMOUCAT_URL` and a non-loopback `EGRESS_BIND_HOST`) and follow [`docs/camoucat-canary.md`](docs/camoucat-canary.md).
 - [Environment variables](https://html2rss.github.io/web-application/reference/env-variables/): scraper settings and the timeout chain.
 - [Monitoring](https://html2rss.github.io/web-application/reference/monitoring/): health, Sentry and scraper log events.
 - [Strategies](https://html2rss.github.io/ruby-gem/reference/strategy/): how html2rss uses this service.

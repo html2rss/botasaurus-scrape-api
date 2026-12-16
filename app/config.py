@@ -103,11 +103,11 @@ class Settings(BaseSettings):
     egress_advertise_host: str | None = Field(
         default=None, validation_alias="EGRESS_ADVERTISE_HOST"
     )
-    camoufox_url: str | None = Field(default=None, validation_alias="CAMOUFOX_URL")
-    # Share (0-100) of browser scrapes that try Camoufox first while Botasaurus
-    # stays the default; ignored when SCRAPE_ENGINE=camoufox.
-    camoufox_canary_percent: int = Field(
-        default=0, ge=0, le=100, validation_alias="CAMOUFOX_CANARY_PERCENT"
+    camoucat_url: str | None = Field(default=None, validation_alias="CAMOUCAT_URL")
+    # Share (0-100) of browser scrapes that try Camoucat first while Botasaurus
+    # stays the default; ignored when SCRAPE_ENGINE=camoucat.
+    camoucat_canary_percent: int = Field(
+        default=0, ge=0, le=100, validation_alias="CAMOUCAT_CANARY_PERCENT"
     )
     log_format: LogFormat = Field(default=LogFormat.TEXT, validation_alias="LOG_FORMAT")
     runtime_root: Path = Field(default=Path("/tmp/scrape"))
@@ -142,18 +142,18 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_engine_config(self) -> Settings:
-        self.camoufox_url = (self.camoufox_url or "").strip().rstrip("/") or None
-        if self.default_engine is EngineName.CAMOUFOX or self.camoufox_canary_percent:
+        self.camoucat_url = (self.camoucat_url or "").strip().rstrip("/") or None
+        if self.default_engine is EngineName.CAMOUCAT or self.camoucat_canary_percent:
             what = (
-                "SCRAPE_ENGINE=camoufox"
-                if self.default_engine is EngineName.CAMOUFOX
-                else "CAMOUFOX_CANARY_PERCENT"
+                "SCRAPE_ENGINE=camoucat"
+                if self.default_engine is EngineName.CAMOUCAT
+                else "CAMOUCAT_CANARY_PERCENT"
             )
-            if self.camoufox_url is None:
-                raise ValueError(f"{what} requires CAMOUFOX_URL")
-            parsed = urlsplit(self.camoufox_url)
+            if self.camoucat_url is None:
+                raise ValueError(f"{what} requires CAMOUCAT_URL")
+            parsed = urlsplit(self.camoucat_url)
             if parsed.scheme not in ("http", "https") or not parsed.hostname:
-                raise ValueError("CAMOUFOX_URL must be an http(s) URL")
+                raise ValueError("CAMOUCAT_URL must be an http(s) URL")
             if is_loopback_host(self.egress_bind_host):
                 raise ValueError(f"{what} requires a non-loopback EGRESS_BIND_HOST")
         return self

@@ -193,8 +193,8 @@ jobs:
           SMOKE_PROFILE: ${{ matrix.profile }}
         run: make smoke
 
-  camoufox-changes:
-    name: Camoufox sidecar changes
+  camoucat-changes:
+    name: Camoucat sidecar changes
     runs-on: ubuntu-latest
     outputs:
       sidecar: ${{ steps.filter.outputs.sidecar }}
@@ -208,16 +208,16 @@ jobs:
         with:
           filters: |
             sidecar:
-              - 'engines/camoufox/**'
+              - 'engines/camoucat/**'
               - 'render_contract/**'
               - 'tests/test_render_contract.py'
               - 'Makefile'
               - '.github/workflows/ci.yml'
 
-  camoufox-sidecar:
-    name: Camoufox sidecar (lint, unit, image smoke)
-    needs: camoufox-changes
-    if: ${{ needs.camoufox-changes.outputs.sidecar == 'true' }}
+  camoucat-sidecar:
+    name: Camoucat sidecar (lint, unit, image smoke)
+    needs: camoucat-changes
+    if: ${{ needs.camoucat-changes.outputs.sidecar == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -225,13 +225,13 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Lint sidecar Dockerfile
-        run: make lint-camoufox
+        run: make lint-camoucat
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v6
 
       - name: Run sidecar unit tests (Python 3.14)
-        run: make test-camoufox
+        run: make test-camoucat
 
       - name: Build image and run integration smoke
-        run: make smoke-camoufox
+        run: make smoke-camoucat

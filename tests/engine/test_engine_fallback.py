@@ -1,4 +1,4 @@
-"""Browser-tier engine fallback: first arm logged per engine, Botasaurus behind Camoufox."""
+"""Browser-tier engine fallback: first arm logged per engine, Botasaurus behind Camoucat."""
 
 import time
 import unittest
@@ -17,7 +17,7 @@ from app.schemas.enums import EngineName, ErrorCategory
 from app.schemas.response import ScrapeError, ScrapeSuccess
 from tests.support.factories import scrape_request
 
-BOTH = [EngineName.CAMOUFOX, EngineName.BOTASAURUS]
+BOTH = [EngineName.CAMOUCAT, EngineName.BOTASAURUS]
 
 
 def _error(category: ErrorCategory) -> ScrapeError:
@@ -84,11 +84,11 @@ class EngineFallbackTests(unittest.TestCase):
                 self.assertEqual(ran, BOTH)
                 self.assertIn("scrape_engine_fallback", "\n".join(logs.output))
                 snap = lease.snapshot()
-                self.assertEqual(snap.engine, EngineName.CAMOUFOX)
+                self.assertEqual(snap.engine, EngineName.CAMOUCAT)
                 self.assertEqual(
                     [(a.engine, a.outcome) for a in snap.arms],
                     [
-                        (EngineName.CAMOUFOX, category.value),
+                        (EngineName.CAMOUCAT, category.value),
                         (EngineName.BOTASAURUS, "ok"),
                     ],
                 )
@@ -102,7 +102,7 @@ class EngineFallbackTests(unittest.TestCase):
             with self.subTest(first=type(first).__name__):
                 result, lease, ran = self._run([first])
                 self.assertIs(result, first)
-                self.assertEqual(ran, [EngineName.CAMOUFOX])
+                self.assertEqual(ran, [EngineName.CAMOUCAT])
                 self.assertEqual(len(lease.snapshot().arms), 1)
 
     def test_no_fallback_when_less_than_escalation_budget_remains(self) -> None:
@@ -112,7 +112,7 @@ class EngineFallbackTests(unittest.TestCase):
             [first], started_ago=settings.scrape_timeout_seconds - 3
         )
         self.assertIs(result, first)
-        self.assertEqual(ran, [EngineName.CAMOUFOX])
+        self.assertEqual(ran, [EngineName.CAMOUCAT])
 
     def test_cold_boot_allowance_applies_unless_a_spare_is_ready(self) -> None:
         settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue]
@@ -121,7 +121,7 @@ class EngineFallbackTests(unittest.TestCase):
         _, _, cold = self._run(
             [_error(ErrorCategory.NAVIGATION_ERROR)], started_ago=ago
         )
-        self.assertEqual(cold, [EngineName.CAMOUFOX])
+        self.assertEqual(cold, [EngineName.CAMOUCAT])
         ok = ScrapeSuccess.model_construct()
         result, _, warm = self._run(
             [_error(ErrorCategory.NAVIGATION_ERROR), ok],
@@ -133,12 +133,12 @@ class EngineFallbackTests(unittest.TestCase):
 
     def test_first_arm_crash_is_recorded_and_falls_back(self) -> None:
         ok = ScrapeSuccess.model_construct()
-        result, lease, ran = self._run([RuntimeError("camoufox crashed"), ok])
+        result, lease, ran = self._run([RuntimeError("camoucat crashed"), ok])
         self.assertIs(result, ok)
         self.assertEqual(ran, BOTH)
         self.assertEqual(
             [(a.engine, a.outcome) for a in lease.snapshot().arms],
-            [(EngineName.CAMOUFOX, "exception"), (EngineName.BOTASAURUS, "ok")],
+            [(EngineName.CAMOUCAT, "exception"), (EngineName.BOTASAURUS, "ok")],
         )
 
     def test_crash_on_the_last_arm_reraises_and_is_recorded(self) -> None:
@@ -226,7 +226,7 @@ class _FakeRemote(RemoteEngine):
 class EngineArmLifecycleTests(unittest.TestCase):
     def _run(self, first: _FakeRemote, second: _FakeRemote, lease: WorkLease) -> Any:
         settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue]
-        engines = {EngineName.CAMOUFOX: first, EngineName.BOTASAURUS: second}
+        engines = {EngineName.CAMOUCAT: first, EngineName.BOTASAURUS: second}
         with (
             patch("app.engine.browser_tier.get_engine", engines.__getitem__),
             patch("app.engine.browser_tier.resolve_engines", return_value=BOTH),
@@ -245,16 +245,16 @@ class EngineArmLifecycleTests(unittest.TestCase):
         events: list[str] = []
         ok = ScrapeSuccess.model_construct()
         first = _FakeRemote(
-            EngineName.CAMOUFOX, events, _error(ErrorCategory.NAVIGATION_ERROR), lease
+            EngineName.CAMOUCAT, events, _error(ErrorCategory.NAVIGATION_ERROR), lease
         )
         second = _FakeRemote(EngineName.BOTASAURUS, events, ok, lease)
         self.assertIs(self._run(first, second, lease), ok)
         self.assertEqual(
             events,
             [
-                "boot:camoufox",
-                "run:camoufox",
-                "close:camoufox",
+                "boot:camoucat",
+                "run:camoucat",
+                "close:camoucat",
                 "boot:botasaurus",
                 "run:botasaurus",
                 "close:botasaurus",
@@ -266,7 +266,7 @@ class EngineArmLifecycleTests(unittest.TestCase):
         lease = WorkLease.tracking_only(settings=settings)
         events: list[str] = []
         first = _FakeRemote(
-            EngineName.CAMOUFOX, events, _error(ErrorCategory.NAVIGATION_ERROR), lease
+            EngineName.CAMOUCAT, events, _error(ErrorCategory.NAVIGATION_ERROR), lease
         )
         second = _FakeRemote(
             EngineName.BOTASAURUS, events, None, lease, boot_error=ValueError("no boot")
@@ -274,7 +274,7 @@ class EngineArmLifecycleTests(unittest.TestCase):
         result = self._run(first, second, lease)
         assert isinstance(result, ScrapeError)
         snap = lease.snapshot()
-        self.assertEqual(snap.engine, EngineName.CAMOUFOX)
+        self.assertEqual(snap.engine, EngineName.CAMOUCAT)
         self.assertEqual(snap.attempts, 0)
         self.assertIsNone(snap.strategy_used)
         self.assertIsNone(snap.warm_hit)
@@ -282,7 +282,7 @@ class EngineArmLifecycleTests(unittest.TestCase):
         self.assertEqual(
             [(a.engine, a.outcome) for a in snap.arms],
             [
-                (EngineName.CAMOUFOX, "navigation_error"),
+                (EngineName.CAMOUCAT, "navigation_error"),
                 (EngineName.BOTASAURUS, "navigation_error"),
             ],
         )

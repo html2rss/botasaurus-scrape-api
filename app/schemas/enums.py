@@ -18,7 +18,7 @@ class EngineName(StrEnum):
     """Browser engine behind the browser tier; one per warm spare and scrape."""
 
     BOTASAURUS = "botasaurus"
-    CAMOUFOX = "camoufox"
+    CAMOUCAT = "camoucat"
 
 
 class ExecutionTier(StrEnum):
