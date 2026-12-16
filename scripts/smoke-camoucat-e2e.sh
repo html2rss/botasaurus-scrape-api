@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# End to end: deploy/compose.camoufox.yml built from this tree. Not wired into CI.
+# End to end: deploy/compose.camoucat.yml built from this tree. Not wired into CI.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-COMPOSE=(docker compose -p camoufox-e2e -f deploy/compose.camoufox.yml)
+COMPOSE=(docker compose -p camoucat-e2e -f deploy/compose.camoucat.yml)
 BASE_URL="http://127.0.0.1:4010"
 cleanup() { "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true; }
 trap cleanup EXIT
@@ -21,10 +21,10 @@ echo "[e2e] (a) public target"
 out="$(scrape https://example.com)"; code="${out##*$'\n'}"
 [[ "$code" == 200 && "$out" == *"Example Domain"* ]] || fail "(a) status=$code ${out:0:400}"
 finished="$("${COMPOSE[@]}" logs api --no-log-prefix | grep ' scrape_finished ' | tail -1)"
-[[ "$finished" == *" engine=camoufox "* ]] || fail "(a) scrape_finished lacks engine=camoufox: $finished"
+[[ "$finished" == *" engine=camoucat "* ]] || fail "(a) scrape_finished lacks engine=camoucat: $finished"
 navigate_ms="$(sed -n 's/.* navigate_ms=\([0-9]*\).*/\1/p' <<<"$finished")"
 [[ "${navigate_ms:-0}" -gt 0 ]] || fail "(a) navigate_ms=${navigate_ms:-missing}"
-echo "[e2e] engine=camoufox navigate_ms=$navigate_ms"
+echo "[e2e] engine=camoucat navigate_ms=$navigate_ms"
 
 echo "[e2e] (b) private targets"
 for target in http://169.254.169.254/ "http://127.0.0.1:4010/health"; do
@@ -41,8 +41,8 @@ hits="$("${COMPOSE[@]}" logs --no-log-prefix 2>&1 | grep -cE 'egress:[A-Za-z0-9_
 echo "[e2e] 0 hits"
 
 echo "[e2e] (d) sidecar publishes no port"
-cid="$("${COMPOSE[@]}" ps -q camoufox)"
+cid="$("${COMPOSE[@]}" ps -q camoucat)"
 published="$(docker inspect -f '{{range $port, $bindings := .NetworkSettings.Ports}}{{if $bindings}}{{$port}} {{end}}{{end}}' "$cid")"
-[[ -z "${published// /}" ]] || fail "(d) camoufox publishes: $published"
+[[ -z "${published// /}" ]] || fail "(d) camoucat publishes: $published"
 echo "[e2e] none"
 echo "[e2e] PASS"

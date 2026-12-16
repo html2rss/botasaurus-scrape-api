@@ -1,4 +1,4 @@
-"""Remote attempt executor: one render through the Camoufox sidecar.
+"""Remote attempt executor: one render through the Camoucat sidecar.
 
 The loop in ``browser_tier`` still owns policy. This executor only translates
 one attempt into a ``/v1/render`` call and the response back into an
@@ -56,7 +56,7 @@ class RenderOverloadedError(Exception):
 
 def _render_exception(error: RenderError, redact: Callable[[str], str]) -> Exception:
     message = redact(
-        f"camoufox {error.phase} {error.kind}: {error.message or error.kind}"
+        f"camoucat {error.phase} {error.kind}: {error.message or error.kind}"
     )
     match error.kind:
         case "timeout":
@@ -67,7 +67,7 @@ def _render_exception(error: RenderError, redact: Callable[[str], str]) -> Excep
             return RenderNavigationError(message)
 
 
-class CamoufoxAttemptExecutor:
+class CamoucatAttemptExecutor:
     """Runs attempts against the sidecar; ``close`` is idempotent."""
 
     def __init__(
@@ -229,7 +229,7 @@ class CamoufoxAttemptExecutor:
         with self._close_lock:
             if self._closed:
                 client.close()
-                raise RenderNavigationError("camoufox executor closed")
+                raise RenderNavigationError("camoucat executor closed")
             self._inflight = client
         # Per-operation httpx timeouts never add up to a wall-clock bound.
         expired = threading.Event()
@@ -248,7 +248,7 @@ class CamoufoxAttemptExecutor:
             )
         except httpx.HTTPError as exc:
             if expired.is_set():
-                raise TimeoutError("camoufox render exceeded its deadline") from exc
+                raise TimeoutError("camoucat render exceeded its deadline") from exc
             raise
         finally:
             timer.cancel()
@@ -256,15 +256,15 @@ class CamoufoxAttemptExecutor:
                 self._inflight = None
             client.close()
         if expired.is_set():
-            raise TimeoutError("camoufox render exceeded its deadline")
+            raise TimeoutError("camoucat render exceeded its deadline")
         if reply.status_code == _HTTP_OVERLOADED:
-            raise RenderOverloadedError("camoufox sidecar overloaded")
+            raise RenderOverloadedError("camoucat sidecar overloaded")
         if reply.status_code != _HTTP_OK:
-            raise RenderNavigationError(f"camoufox sidecar HTTP {reply.status_code}")
+            raise RenderNavigationError(f"camoucat sidecar HTTP {reply.status_code}")
         try:
             return RenderResponse.model_validate_json(reply.content)
         except ValidationError as exc:
-            raise RenderNavigationError("camoufox sidecar contract mismatch") from exc
+            raise RenderNavigationError("camoucat sidecar contract mismatch") from exc
 
     def _request(self, strategy: NavigationMode, budget_seconds: int) -> RenderRequest:
         payload = self._payload
@@ -276,7 +276,7 @@ class CamoufoxAttemptExecutor:
             case NavigationMode.GOOGLE_GET_BYPASS:
                 wire = "google_get_bypass"
             case _:
-                raise ValueError(f"camoufox cannot run strategy {strategy.value}")
+                raise ValueError(f"camoucat cannot run strategy {strategy.value}")
         budget = min(budget_seconds, MAX_STEP_BUDGET_S)
         target = urlparse(self._target_url)
         window = payload.window_size

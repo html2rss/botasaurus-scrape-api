@@ -15,7 +15,7 @@ import httpx
 from app.config import Settings
 from app.engine.driver_protocol import DriverProtocol, resolve_cdp_tab
 from app.engine.executor import AttemptExecutor, BotasaurusAttemptExecutor
-from app.engine.remote_executor import CamoufoxAttemptExecutor
+from app.engine.remote_executor import CamoucatAttemptExecutor
 from app.engine.strategies import resolve_strategies
 from app.engine.work_lease import WorkLease
 from app.infra.xhr_collector import XhrCollector
@@ -134,13 +134,13 @@ class BotasaurusEngine:
 
 
 class RemoteEngine:
-    """Renders through the Camoufox sidecar: no driver, no warm pool, no profile.
+    """Renders through the Camoucat sidecar: no driver, no warm pool, no profile.
 
     ``browser_tier`` tells the two engine kinds apart in one place
     (``_boot_executor``). Bypass runs in the sidecar's render (Turnstile click).
     """
 
-    name = EngineName.CAMOUFOX
+    name = EngineName.CAMOUCAT
 
     def __init__(self, transport: httpx.BaseTransport | None = None) -> None:
         self._transport = transport
@@ -152,21 +152,21 @@ class RemoteEngine:
 
     def new_executor(
         self, payload: ScrapeRequest, lease: WorkLease, settings: Settings
-    ) -> CamoufoxAttemptExecutor:
-        if settings.camoufox_url is None:
-            raise ValueError("CAMOUFOX_URL is not configured")
-        return CamoufoxAttemptExecutor(
+    ) -> CamoucatAttemptExecutor:
+        if settings.camoucat_url is None:
+            raise ValueError("CAMOUCAT_URL is not configured")
+        return CamoucatAttemptExecutor(
             payload,
             lease,
             settings,
-            base_url=settings.camoufox_url,
+            base_url=settings.camoucat_url,
             transport=self._transport,
         )
 
 
 _ENGINES: dict[EngineName, BrowserEngine | RemoteEngine] = {
     EngineName.BOTASAURUS: BotasaurusEngine(),
-    EngineName.CAMOUFOX: RemoteEngine(),
+    EngineName.CAMOUCAT: RemoteEngine(),
 }
 
 
@@ -185,18 +185,18 @@ def get_local_engine(name: EngineName) -> BrowserEngine:
 def resolve_engines(settings: Settings, request_id: str) -> list[EngineName]:
     """Service-side engine order for one scrape: first arm, then its fallback.
 
-    Botasaurus stays the fallback tier behind Camoufox, whether Camoufox is the
+    Botasaurus stays the fallback tier behind Camoucat, whether Camoucat is the
     default or sampled by the canary (salted ``sha256(request_id) % 100`` below
     the percent; hosts land in both arms statistically over many refreshes).
     """
-    if settings.default_engine is EngineName.CAMOUFOX:
-        return [EngineName.CAMOUFOX, EngineName.BOTASAURUS]
+    if settings.default_engine is EngineName.CAMOUCAT:
+        return [EngineName.CAMOUCAT, EngineName.BOTASAURUS]
     bucket = (
         int.from_bytes(hashlib.sha256(_CANARY_SALT + request_id.encode()).digest()[:8])
         % 100
     )
-    if bucket < settings.camoufox_canary_percent:
-        return [EngineName.CAMOUFOX, EngineName.BOTASAURUS]
+    if bucket < settings.camoucat_canary_percent:
+        return [EngineName.CAMOUCAT, EngineName.BOTASAURUS]
     return [EngineName.BOTASAURUS]
 
 

@@ -1,4 +1,4 @@
-"""Camoufox BrowserBackend.
+"""Camoucat BrowserBackend.
 
 One long-lived browser, a fresh context per render (closed in `finally`). Every
 context carries the request's proxy; a proxyless context would reach loopback
@@ -46,7 +46,7 @@ _LAUNCH_TIMEOUT_S = 60.0
 
 
 def launch_kwargs(settings: Settings) -> dict[str, Any]:
-    """Camoufox launch options. No user_agent: Camoufox's own fingerprint stays coherent."""
+    """Camoucat launch options. No user_agent: Camoucat's own fingerprint stays coherent."""
     return {
         "os": "windows",  # pinned identity; the image ships only the Windows fonts
         "headless": "virtual",  # Xvfb, so WebGL exists
@@ -125,7 +125,7 @@ class _PhaseError(Exception):
         self.kind, self.phase = kind, phase
 
 
-class CamoufoxBackend:
+class CamoucatBackend:
     def __init__(self, settings: Settings, launcher: Launcher | None = None) -> None:
         self._settings = settings
         self._launcher = launcher or camoucat_launcher(settings)

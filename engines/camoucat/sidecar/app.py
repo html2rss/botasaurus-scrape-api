@@ -38,7 +38,7 @@ def create_app(backend: BrowserBackend, settings: Settings) -> FastAPI:
         finally:
             await backend.close()
 
-    app = FastAPI(title="camoufox-render-sidecar", lifespan=lifespan)
+    app = FastAPI(title="camoucat-render-sidecar", lifespan=lifespan)
 
     @app.exception_handler(RequestValidationError)
     async def invalid(_: Request, exc: RequestValidationError) -> JSONResponse:

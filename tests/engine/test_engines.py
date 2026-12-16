@@ -26,8 +26,8 @@ class EngineSeamTests(unittest.TestCase):
 
     def _canary(self, percent: str, **env: str) -> Settings:
         values = {
-            "CAMOUFOX_CANARY_PERCENT": percent,
-            "CAMOUFOX_URL": "http://camoufox:8080",
+            "CAMOUCAT_CANARY_PERCENT": percent,
+            "CAMOUCAT_URL": "http://camoucat:8080",
             "EGRESS_BIND_HOST": "0.0.0.0",
             **env,
         }
@@ -35,7 +35,7 @@ class EngineSeamTests(unittest.TestCase):
             return Settings(_env_file=None)  # pyright: ignore[reportCallIssue]
 
     def test_canary_samples_by_request_id_and_falls_back_to_botasaurus(self) -> None:
-        both = [EngineName.CAMOUFOX, EngineName.BOTASAURUS]
+        both = [EngineName.CAMOUCAT, EngineName.BOTASAURUS]
         ids = [f"req-{i}" for i in range(5000)]
         self.assertEqual(
             {tuple(resolve_engines(self._canary("0"), i)) for i in ids},
@@ -58,16 +58,16 @@ class EngineSeamTests(unittest.TestCase):
             after = [resolve_engines(settings, i) for i in ids]
         self.assertNotEqual(before, after)
 
-    def test_camoufox_default_keeps_botasaurus_as_fallback(self) -> None:
-        settings = self._canary("0", SCRAPE_ENGINE="camoufox")
+    def test_camoucat_default_keeps_botasaurus_as_fallback(self) -> None:
+        settings = self._canary("0", SCRAPE_ENGINE="camoucat")
         self.assertEqual(
             resolve_engines(settings, "r1"),
-            [EngineName.CAMOUFOX, EngineName.BOTASAURUS],
+            [EngineName.CAMOUCAT, EngineName.BOTASAURUS],
         )
 
-    def test_canary_validates_like_the_camoufox_engine(self) -> None:
+    def test_canary_validates_like_the_camoucat_engine(self) -> None:
         for env in (
-            {"CAMOUFOX_URL": ""},
+            {"CAMOUCAT_URL": ""},
             {"EGRESS_BIND_HOST": "127.0.0.1"},
         ):
             with self.subTest(env=env), self.assertRaises(ValueError):
@@ -75,7 +75,7 @@ class EngineSeamTests(unittest.TestCase):
         for bad in ("-1", "101"):
             with self.subTest(percent=bad), self.assertRaises(ValueError):
                 self._canary(bad)
-        self._canary("10", SCRAPE_ENGINE="camoufox")
+        self._canary("10", SCRAPE_ENGINE="camoucat")
 
     def test_scrape_engine_env_is_parsed(self) -> None:
         with patch.dict("os.environ", {"SCRAPE_ENGINE": "botasaurus"}, clear=True):
