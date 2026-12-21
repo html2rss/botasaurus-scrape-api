@@ -1,5 +1,5 @@
-fastapi==0.167.0
-uvicorn==0.56.0
+fastapi==0.168.3
+uvicorn==0.58.0
 pydantic-settings==2.16.4
 sentry-sdk==3.1.0
 botasaurus @ git+https://github.com/omkarcloud/botasaurus.git@7936afad5f8ca78fe0581a9dabd5f7d6964c6b1a
