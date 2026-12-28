@@ -5,7 +5,7 @@ description = "Docker-first FastAPI wrapper around Botasaurus for rendered HTML 
 readme = "README.md"
 requires-python = ">=3.15"
 dependencies = [
-    "fastapi==0.168.3",
+    "fastapi==0.168.4",
     "uvicorn==0.58.0",
     "pydantic-settings==2.16.4",
     "sentry-sdk==3.1.0",
