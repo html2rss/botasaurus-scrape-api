@@ -1,4 +1,4 @@
-.PHONY: replay test build serve health scrape-example smoke lint lintfix check ready openapi openapi-verify spectral typecheck
+.PHONY: venv replay test build serve health scrape-example smoke lint lintfix check ready openapi openapi-verify spectral typecheck
 
 .DEFAULT_GOAL := check
 
@@ -10,6 +10,28 @@ SPECTRAL_IMAGE ?= stoplight/spectral:6
 
 PYTHON ?= $(shell if [ -f .venv/bin/python3 ]; then echo .venv/bin/python3; else which python3; fi)
 RUFF ?= $(shell if [ -f .venv/bin/ruff ]; then echo .venv/bin/ruff; else which ruff; fi)
+
+# First run: host .venv for `make check` (ruff, pyright, tests, PyYAML). Python version follows the Dockerfile, as in CI.
+# Reruns reinstall only when a requirements file changed; a .venv on an older Python is recreated.
+VENV_PYTHON ?= python3
+PY_VERSION := $(shell sed -nE '1,/^FROM python:/s/^FROM python:([0-9]+\.[0-9]+).*/\1/p' Dockerfile)
+PY_AT_LEAST = -c 'import sys; sys.exit(sys.version_info[:2] < tuple(map(int, "$(PY_VERSION)".split("."))))'
+
+venv:
+	@[ -n "$(PY_VERSION)" ] || { echo "make venv: cannot read X.Y from the Dockerfile's first 'FROM python:' line" >&2; exit 1; }
+	@$(VENV_PYTHON) $(PY_AT_LEAST) || { echo "make venv: needs Python >= $(PY_VERSION) (Dockerfile); $(VENV_PYTHON) is $$($(VENV_PYTHON) -V 2>&1). Set VENV_PYTHON=/path/to/python$(PY_VERSION)." >&2; exit 1; }
+	@if [ -x .venv/bin/python3 ] && ! .venv/bin/python3 $(PY_AT_LEAST); then \
+		echo "make venv: .venv is older than Python $(PY_VERSION); recreating it"; \
+		$(VENV_PYTHON) -m venv --clear .venv; \
+	fi
+	@$(MAKE) --no-print-directory .venv/.installed
+
+.venv/.installed: requirements.txt requirements-dev.txt Dockerfile
+	@[ -x .venv/bin/python3 ] || $(VENV_PYTHON) -m venv .venv
+	.venv/bin/python3 -m pip install --quiet --upgrade pip
+	.venv/bin/python3 -m pip install --quiet -r requirements.txt -r requirements-dev.txt
+	PYTHON=.venv/bin/python3 scripts/fetch_requests_bin.sh
+	@touch $@
 
 lint:
 	$(RUFF) check .
