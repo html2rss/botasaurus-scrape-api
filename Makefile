@@ -1,4 +1,4 @@
-.PHONY: replay test build serve health scrape-example smoke lint lintfix check ready openapi openapi-verify spectral typecheck
+.PHONY: venv replay test build serve health scrape-example smoke lint lintfix check ready openapi openapi-verify spectral typecheck
 
 .DEFAULT_GOAL := check
 
@@ -10,6 +10,21 @@ SPECTRAL_IMAGE ?= stoplight/spectral:6
 
 PYTHON ?= $(shell if [ -f .venv/bin/python3 ]; then echo .venv/bin/python3; else which python3; fi)
 RUFF ?= $(shell if [ -f .venv/bin/ruff ]; then echo .venv/bin/ruff; else which ruff; fi)
+
+# First run: host .venv for `make check` (ruff, pyright, tests, PyYAML). Python version follows the Dockerfile, as in CI.
+# Reruns reinstall only when a requirements file changed.
+VENV_PYTHON ?= python3
+PY_VERSION := $(shell sed -nE '1,/^FROM python:/s/^FROM python:([0-9]+\.[0-9]+).*/\1/p' Dockerfile)
+
+venv: .venv/.installed
+
+.venv/.installed: requirements.txt requirements-dev.txt Dockerfile
+	@$(VENV_PYTHON) -c 'import sys; want = tuple(map(int, "$(PY_VERSION)".split("."))); sys.exit(0 if sys.version_info[:2] >= want else f"make venv: needs Python >= $(PY_VERSION) (Dockerfile); $(VENV_PYTHON) is {sys.version.split()[0]}. Set VENV_PYTHON=/path/to/python$(PY_VERSION).")'
+	@[ -x .venv/bin/python3 ] || $(VENV_PYTHON) -m venv .venv
+	.venv/bin/python3 -m pip install --quiet --upgrade pip
+	.venv/bin/python3 -m pip install --quiet -r requirements.txt -r requirements-dev.txt
+	PYTHON=.venv/bin/python3 scripts/fetch_requests_bin.sh
+	@touch $@
 
 lint:
 	$(RUFF) check .

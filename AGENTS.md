@@ -80,7 +80,7 @@ Challenge corpus: `tests/fixtures/challenge/` is the single interstitial fixture
 
 ## Done Criteria
 
-- `make check` before finish (lint, test, typecheck, openapi-verify).
+- `make venv` once (host `.venv`, Python from the `Dockerfile`), then `make check` before finish (lint, test, typecheck, openapi-verify).
 - Pydantic/route response metadata change → `make openapi` + commit snapshot.
 - API/Docker/error-semantics change → `make smoke`.
 - Docs: a change to a user-facing surface (config keys or defaults, env vars or flags, CLI/MCP verbs, feed output, user-visible error kinds, operator signals such as logs, health, metrics) updates its page on https://html2rss.github.io in a linked docs PR. The README is an entry point: keep only what a reader needs before a first run or first PR; depth lives on the docs site. Rule owner: html2rss/workspace AGENTS.md.

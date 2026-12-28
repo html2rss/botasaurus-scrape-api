@@ -59,7 +59,7 @@ Images are published to Docker Hub as `html2rss/botasaurus-scrape-api` and, for 
 
 New here? Start at [Development setup](https://html2rss.github.io/get-involved/development-setup/): clone the workspace, run `make bootstrap` and `make doctor`.
 
-Read [`AGENTS.md`](AGENTS.md) for the layers, conventions and contract rules. Before a PR run `make check` (Ruff, Hadolint, Spectral, unit tests, pyright, OpenAPI snapshot). Run `make smoke` when API, Docker or error behavior changes. `make openapi` regenerates `openapi.yaml`; do not hand-edit it.
+Read [`AGENTS.md`](AGENTS.md) for the layers, conventions and contract rules. On first run, `make venv` creates the host `.venv` (needs the Python version in the `Dockerfile`). Before a PR run `make check` (Ruff, Hadolint, Spectral, unit tests, pyright, OpenAPI snapshot). Run `make smoke` when API, Docker or error behavior changes. `make openapi` regenerates `openapi.yaml`; do not hand-edit it.
 
 ## License
 
