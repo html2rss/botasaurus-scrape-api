@@ -12,14 +12,21 @@ PYTHON ?= $(shell if [ -f .venv/bin/python3 ]; then echo .venv/bin/python3; else
 RUFF ?= $(shell if [ -f .venv/bin/ruff ]; then echo .venv/bin/ruff; else which ruff; fi)
 
 # First run: host .venv for `make check` (ruff, pyright, tests, PyYAML). Python version follows the Dockerfile, as in CI.
-# Reruns reinstall only when a requirements file changed.
+# Reruns reinstall only when a requirements file changed; a .venv on an older Python is recreated.
 VENV_PYTHON ?= python3
 PY_VERSION := $(shell sed -nE '1,/^FROM python:/s/^FROM python:([0-9]+\.[0-9]+).*/\1/p' Dockerfile)
+PY_AT_LEAST = -c 'import sys; sys.exit(sys.version_info[:2] < tuple(map(int, "$(PY_VERSION)".split("."))))'
 
-venv: .venv/.installed
+venv:
+	@[ -n "$(PY_VERSION)" ] || { echo "make venv: cannot read X.Y from the Dockerfile's first 'FROM python:' line" >&2; exit 1; }
+	@$(VENV_PYTHON) $(PY_AT_LEAST) || { echo "make venv: needs Python >= $(PY_VERSION) (Dockerfile); $(VENV_PYTHON) is $$($(VENV_PYTHON) -V 2>&1). Set VENV_PYTHON=/path/to/python$(PY_VERSION)." >&2; exit 1; }
+	@if [ -x .venv/bin/python3 ] && ! .venv/bin/python3 $(PY_AT_LEAST); then \
+		echo "make venv: .venv is older than Python $(PY_VERSION); recreating it"; \
+		$(VENV_PYTHON) -m venv --clear .venv; \
+	fi
+	@$(MAKE) --no-print-directory .venv/.installed
 
 .venv/.installed: requirements.txt requirements-dev.txt Dockerfile
-	@$(VENV_PYTHON) -c 'import sys; want = tuple(map(int, "$(PY_VERSION)".split("."))); sys.exit(0 if sys.version_info[:2] >= want else f"make venv: needs Python >= $(PY_VERSION) (Dockerfile); $(VENV_PYTHON) is {sys.version.split()[0]}. Set VENV_PYTHON=/path/to/python$(PY_VERSION).")'
 	@[ -x .venv/bin/python3 ] || $(VENV_PYTHON) -m venv .venv
 	.venv/bin/python3 -m pip install --quiet --upgrade pip
 	.venv/bin/python3 -m pip install --quiet -r requirements.txt -r requirements-dev.txt
